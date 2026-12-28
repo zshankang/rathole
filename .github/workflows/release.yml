@@ -17,9 +17,9 @@ jobs:
   release:
     name: Cross build for ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
-    # The mips targets can't be tested with the `cross` images anymore, so
-    # they shouldn't block the release of the other targets
-    continue-on-error: ${{ contains(matrix.target, 'mips') }}
+    # The macOS runners are often unavailable because of capacity constraints,
+    # which shouldn't block the release of the other targets
+    continue-on-error: ${{ matrix.os == 'macos-latest' }}
     strategy:
       fail-fast: false
       matrix:
@@ -47,30 +47,6 @@ jobs:
             cross: true
           - os: ubuntu-latest
             target: armv7-unknown-linux-musleabihf
-            exe: rathole
-            cross: true
-          - os: ubuntu-latest
-            target: mips-unknown-linux-gnu
-            exe: rathole
-            cross: true
-          - os: ubuntu-latest
-            target: mips-unknown-linux-musl
-            exe: rathole
-            cross: true
-          - os: ubuntu-latest
-            target: mipsel-unknown-linux-gnu
-            exe: rathole
-            cross: true
-          - os: ubuntu-latest
-            target: mipsel-unknown-linux-musl
-            exe: rathole
-            cross: true
-          - os: ubuntu-latest
-            target: mips64-unknown-linux-gnuabi64
-            exe: rathole
-            cross: true
-          - os: ubuntu-latest
-            target: mips64el-unknown-linux-gnuabi64
             exe: rathole
             cross: true
 
@@ -155,6 +131,7 @@ jobs:
   gui:
     name: GUI build for ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.os == 'macos-latest' }}
     strategy:
       fail-fast: false
       matrix:
