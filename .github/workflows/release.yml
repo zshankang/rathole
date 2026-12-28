@@ -108,7 +108,7 @@ jobs:
       # Cross build
       - name: Install cross
         if: matrix.cross
-        run: cargo install --version 0.2.5 cross
+        run: cargo install --version 0.2.5 --locked cross
       - name: Run tests
         if: matrix.cross
         run: cross test --release --target ${{ matrix.target }} --verbose --features embedded --no-default-features
@@ -165,9 +165,12 @@ jobs:
         with:
           profile: minimal
           default: true
-      - name: Install OpenSSL
+      - name: Install the GUI dependencies
         if: matrix.os == 'ubuntu-latest'
-        run: sudo apt-get update && sudo apt-get install -y pkg-config libssl-dev
+        run: >
+          sudo apt-get update && sudo apt-get install -y
+          pkg-config libssl-dev libx11-dev libxkbcommon-dev libwayland-dev
+          libegl1-mesa-dev libgl1-mesa-dev
       - name: Install target
         run: rustup target add ${{ matrix.target }}
       - name: Build release

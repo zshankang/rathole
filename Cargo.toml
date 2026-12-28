@@ -68,7 +68,7 @@ web = ["server", "axum", "serde_json", "base64"]
 
 # Native GUI for the client. Not enabled by default since it requires a
 # desktop environment and pulls in a large dependency tree.
-gui = ["client", "eframe", "ab_glyph", "arboard"]
+gui = ["client", "eframe", "ab_glyph", "arboard", "home"]
 
 # Default feature releasing embedded devices
 # Cross-compiling with tls is hard. So we don't :(
@@ -150,6 +150,7 @@ eframe = { version = "0.23.0", optional = true, default-features = false, featur
 # the newer versions of them require a newer toolchain than rathole supports.
 ab_glyph = { version = "=0.2.23", optional = true }
 arboard = { version = "=3.2.1", optional = true }
+home = { version = "=0.5.5", optional = true }
 
 [target.'cfg(target_env = "musl")'.dependencies]
 openssl = { version = "0.10", features = ["vendored"], optional = true }
