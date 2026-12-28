@@ -17,6 +17,9 @@ jobs:
   release:
     name: Cross build for ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
+    # The mips targets can't be tested with the `cross` images anymore, so
+    # they shouldn't block the release of the other targets
+    continue-on-error: ${{ contains(matrix.target, 'mips') }}
     strategy:
       fail-fast: false
       matrix:
@@ -199,40 +202,35 @@ jobs:
           files: target/${{ matrix.target }}/release/rathole-gui-${{ matrix.target }}.zip
           draft: true
 
-  docker:
-    name: Publish to Docker Hub
-    # Only publish from the upstream repository, so that a fork never pushes
-    # images to the upstream tags
-    if: startsWith(github.ref, 'refs/tags/') && github.repository == 'rapiz1/rathole'
+  publish:
+    name: Publish the release
+    # Runs even if some of the targets failed, and publishes the draft release
+    # that the build jobs have filled with the artifacts
+    if: always() && startsWith(github.ref, 'refs/tags/')
+    needs: [release, gui]
     runs-on: ubuntu-latest
-    needs: release
     steps:
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v1
-      - name: Login to DockerHub
-        uses: docker/login-action@v1
+      - name: Publish the draft release
+        uses: actions/github-script@v7
         with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-      - name: Build and push
-        id: docker_build
-        uses: docker/build-push-action@v2
-        with:
-          push: true
-          platforms: linux/amd64, linux/arm64, linux/armhf, linux/armv7
-          tags: rapiz1/rathole:latest, rapiz1/rathole:${{ github.ref_name }}
-  publish-crate:
-    name: Publish to crates.io
-    # Only publish from the upstream repository
-    if: startsWith(github.ref, 'refs/tags/') && github.repository == 'rapiz1/rathole'
-    runs-on: ubuntu-latest
-    needs: release
-    steps:
-      - uses: actions/checkout@v2
-      - uses: actions-rs/toolchain@v1
-        with:
-          profile: minimal
-      - name: Publish
-        env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CRATES_IO_API_TOKEN }}
-        run: cargo publish
+          script: |
+            const tag = context.ref.replace('refs/tags/', '');
+            const { data: releases } = await github.rest.repos.listReleases({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              per_page: 100,
+            });
+
+            const release = releases.find((r) => r.tag_name === tag && r.draft);
+            if (!release) {
+              core.info(`No draft release found for ${tag}`);
+              return;
+            }
+
+            await github.rest.repos.updateRelease({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              release_id: release.id,
+              draft: false,
+            });
+            core.info(`Published ${release.html_url}`);
