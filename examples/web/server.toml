@@ -17,5 +17,11 @@ bind_addr = "127.0.0.1:2334"
 username = "admin"
 password = "change_me"
 
+# Uncomment to serve the UI over HTTPS. The pkcs12 file can be generated with
+# `openssl pkcs12 -export -out identity.pfx -inkey server.key -in server.crt`
+# [server.web.tls]
+# pkcs12 = "identity.pfx"
+# pkcs12_password = "1234"
+
 [server.services.my_nas_ssh]
 bind_addr = "0.0.0.0:5202"

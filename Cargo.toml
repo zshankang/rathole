@@ -25,6 +25,7 @@ default = [
     "websocket-native-tls",
     "hot-reload",
     "web",
+    "service",
 ]
 
 # Run as a server
@@ -33,7 +34,7 @@ server = []
 client = []
 
 # TLS support
-native-tls = ["tokio-native-tls"]
+native-tls = ["tokio-native-tls", "dep:native-tls"]
 rustls = [
     "tokio-rustls",
     "rustls-pemfile",
@@ -64,11 +65,14 @@ websocket-rustls = [
 hot-reload = ["notify"]
 
 # Web management UI for the server
-web = ["server", "axum", "serde_json", "base64"]
+web = ["server", "axum", "hyper", "serde_json", "base64"]
 
 # Native GUI for the client. Not enabled by default since it requires a
 # desktop environment and pulls in a large dependency tree.
 gui = ["client", "eframe", "ab_glyph", "arboard", "home"]
+
+# Install rathole as a system service
+service = ["windows-service"]
 
 # Default feature releasing embedded devices
 # Cross-compiling with tls is hard. So we don't :(
@@ -135,11 +139,13 @@ tokio-util = { version = "0.7.9", optional = true, features = ["io"] }
 futures-core = { version = "0.3.28", optional = true }
 futures-sink = { version = "0.3.28", optional = true }
 tokio-native-tls = { version = "0.3", optional = true }
+native-tls = { version = "0.2", optional = true }
 tokio-rustls = { version = "0.25", optional = true }
 rustls-native-certs = { version = "0.7", optional = true }
 rustls-pemfile = { version = "2.0", optional = true }
 p12 = { version = "0.6.3", optional = true }
 axum = { version = "0.6.20", optional = true }
+hyper = { version = "0.14", optional = true, features = ["server", "http1", "tcp"] }
 serde_json = { version = "1.0", optional = true }
 eframe = { version = "0.23.0", optional = true, default-features = false, features = [
     "default_fonts",
@@ -151,6 +157,9 @@ eframe = { version = "0.23.0", optional = true, default-features = false, featur
 ab_glyph = { version = "=0.2.23", optional = true }
 arboard = { version = "=3.2.1", optional = true }
 home = { version = "=0.5.5", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-service = { version = "0.8.1", optional = true }
 
 [target.'cfg(target_env = "musl")'.dependencies]
 openssl = { version = "0.10", features = ["vendored"], optional = true }

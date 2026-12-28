@@ -76,6 +76,7 @@ body {
   padding: 10px 24px 0;
   border-bottom: 1px solid var(--border);
   background: var(--panel);
+  overflow-x: auto;
 }
 
 .tab-button {
@@ -341,5 +342,31 @@ textarea:focus { outline: 1px solid var(--accent); border-color: var(--accent); 
 
 .toast.error { border-color: var(--err); color: var(--err); }
 .toast.ok { border-color: rgba(62, 207, 142, .5); color: var(--ok); }
+
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-width: 380px;
+}
+
+.form label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.form input {
+  background: #0b0d11;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--text);
+  padding: 8px 10px;
+  font-size: 13px;
+}
+
+.form input:focus { outline: 1px solid var(--accent); border-color: var(--accent); }
 
 .hidden { display: none !important; }

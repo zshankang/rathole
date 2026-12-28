@@ -6,6 +6,9 @@ let services = [];
 let editing = null; // The name of the service being edited, or null when adding
 let currentTab = "overview";
 let toastTimer = null;
+let authenticated = false;
+
+class Unauthorized extends Error {}
 
 // ---------- Helpers ----------
 
@@ -21,6 +24,11 @@ async function api(path, options = {}) {
     data = text ? JSON.parse(text) : null;
   } catch (e) {
     data = null;
+  }
+
+  if (res.status === 401) {
+    showLogin();
+    throw new Unauthorized("Unauthorized");
   }
 
   if (!res.ok) {
@@ -64,9 +72,104 @@ function formatDuration(secs) {
   return parts.join(" ");
 }
 
-function formatTime(unix) {
-  if (!unix) return "never";
-  return new Date(unix * 1000).toLocaleString();
+function escapeHtml(s) {
+  return s
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+// ---------- Session ----------
+
+function showLogin() {
+  authenticated = false;
+  $("login").classList.remove("hidden");
+  $("logout").classList.add("hidden");
+  $("l-password").value = "";
+}
+
+function showApp() {
+  authenticated = true;
+  $("login").classList.add("hidden");
+  $("logout").classList.remove("hidden");
+  $("a-username").value = $("a-username").value || "";
+  showTab(currentTab);
+}
+
+async function refreshSession() {
+  const res = await fetch("/api/session");
+  if (!res.ok) return false;
+  const info = await res.json();
+  $("a-username").value = info.username;
+  return info.authenticated;
+}
+
+async function submitLogin(event) {
+  event.preventDefault();
+
+  try {
+    await fetch("/api/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        username: $("l-username").value,
+        password: $("l-password").value,
+      }),
+    }).then(async (res) => {
+      if (!res.ok) {
+        const data = await res.json().catch(() => null);
+        throw new Error((data && data.error) || res.statusText);
+      }
+    });
+
+    $("l-password").value = "";
+    authenticated = true;
+    await refreshSession();
+    showApp();
+    toast("Signed in");
+  } catch (e) {
+    toast(e.message, "error");
+  }
+}
+
+async function logout() {
+  try {
+    await fetch("/api/logout", { method: "POST" });
+  } finally {
+    showLogin();
+  }
+}
+
+async function submitAccount(event) {
+  event.preventDefault();
+
+  const username = $("a-username").value.trim();
+  const password = $("a-password").value;
+  const current = $("a-current").value;
+
+  if (!username || !password) {
+    toast("The username and the new password are required", "error");
+    return;
+  }
+
+  try {
+    await api("/api/account", {
+      method: "PUT",
+      body: JSON.stringify({
+        username,
+        password,
+        current_password: current,
+      }),
+    });
+
+    $("a-password").value = "";
+    $("a-current").value = "";
+    toast("Credentials updated. Sign in with the new ones");
+    showLogin();
+  } catch (e) {
+    if (!(e instanceof Unauthorized)) toast(e.message, "error");
+  }
 }
 
 // ---------- Tabs ----------
@@ -84,7 +187,7 @@ function showTab(name) {
     refreshServices();
   } else if (name === "config") {
     loadConfig();
-  } else {
+  } else if (name === "overview") {
     refreshOverview();
   }
 }
@@ -240,7 +343,7 @@ async function submitService(event) {
     closeServiceModal();
     await refreshServices();
   } catch (e) {
-    toast(e.message, "error");
+    if (!(e instanceof Unauthorized)) toast(e.message, "error");
   }
 }
 
@@ -252,7 +355,7 @@ async function removeService(name) {
     toast(`Service "${name}" deleted`);
     await refreshServices();
   } catch (e) {
-    toast(e.message, "error");
+    if (!(e instanceof Unauthorized)) toast(e.message, "error");
   }
 }
 
@@ -261,6 +364,10 @@ async function removeService(name) {
 async function loadConfig() {
   try {
     const res = await fetch("/api/config");
+    if (res.status === 401) {
+      showLogin();
+      return;
+    }
     if (!res.ok) {
       const text = await res.text();
       throw new Error(text || res.statusText);
@@ -283,7 +390,9 @@ async function saveConfig() {
         : "Configuration saved. Restart rathole to apply it"
     );
   } catch (e) {
-    toast("Invalid configuration: " + e.message, "error");
+    if (!(e instanceof Unauthorized)) {
+      toast("Invalid configuration: " + e.message, "error");
+    }
   }
 }
 
@@ -295,19 +404,13 @@ async function validateConfig() {
     });
     toast("The configuration is valid");
   } catch (e) {
-    toast("Invalid configuration: " + e.message, "error");
+    if (!(e instanceof Unauthorized)) {
+      toast("Invalid configuration: " + e.message, "error");
+    }
   }
 }
 
 // ---------- Bootstrap ----------
-
-function escapeHtml(s) {
-  return s
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
-}
 
 document.querySelectorAll(".tab-button").forEach((b) => {
   b.addEventListener("click", () => showTab(b.dataset.tab));
@@ -319,6 +422,9 @@ $("service-form").addEventListener("submit", submitService);
 $("save-config").addEventListener("click", saveConfig);
 $("validate-config").addEventListener("click", validateConfig);
 $("reload-config").addEventListener("click", loadConfig);
+$("login-form").addEventListener("submit", submitLogin);
+$("account-form").addEventListener("submit", submitAccount);
+$("logout").addEventListener("click", logout);
 
 $("modal").addEventListener("click", (e) => {
   if (e.target === $("modal")) closeServiceModal();
@@ -326,16 +432,30 @@ $("modal").addEventListener("click", (e) => {
 
 async function tick() {
   try {
-    if (currentTab === "overview") {
-      await refreshOverview();
-    } else if (currentTab === "services") {
-      await refreshServices();
+    if (authenticated) {
+      if (currentTab === "overview") {
+        await refreshOverview();
+      } else if (currentTab === "services") {
+        await refreshServices();
+      }
     }
   } catch (e) {
-    console.error(e);
+    if (!(e instanceof Unauthorized)) console.error(e);
   } finally {
     setTimeout(tick, 2000);
   }
 }
 
-tick();
+(async () => {
+  try {
+    if (await refreshSession()) {
+      showApp();
+    } else {
+      showLogin();
+    }
+  } catch (e) {
+    showLogin();
+  }
+
+  tick();
+})();

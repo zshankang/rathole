@@ -9,20 +9,25 @@
 <body>
 <header class="topbar">
   <div class="brand"><span class="logo">r</span><span>rathole</span><span class="muted">server</span></div>
-  <div class="meta"><span id="meta-version" class="pill"></span><span id="meta-uptime" class="pill"></span></div>
+  <div class="meta">
+    <span id="meta-version" class="pill"></span>
+    <span id="meta-uptime" class="pill"></span>
+    <button id="logout" class="hidden">Log out</button>
+  </div>
 </header>
 
 <nav class="tabs">
   <button class="tab-button active" data-tab="overview">Overview</button>
   <button class="tab-button" data-tab="services">Services</button>
   <button class="tab-button" data-tab="config">Configuration</button>
+  <button class="tab-button" data-tab="account">Account</button>
 </nav>
 
 <main>
   <section id="tab-overview" class="tab active">
     <div class="cards" id="cards"></div>
     <div class="panel">
-      <div class="panel-head"><h2>Runtime</h2><span class="muted" id="refresh-hint">Auto refresh every 2s</span></div>
+      <div class="panel-head"><h2>Runtime</h2><span class="muted">Auto refresh every 2s</span></div>
       <table class="kv" id="runtime"></table>
     </div>
   </section>
@@ -57,8 +62,21 @@
           <button class="primary" id="save-config">Save &amp; apply</button>
         </div>
       </div>
-      <p class="hint" id="config-hint">The configuration file is rewritten in place. With hot-reload enabled the changes are applied without restarting.</p>
+      <p class="hint">The configuration file is rewritten in place. With hot-reload enabled the changes are applied without restarting.</p>
       <textarea id="config-editor" spellcheck="false" autocomplete="off"></textarea>
+    </div>
+  </section>
+
+  <section id="tab-account" class="tab">
+    <div class="panel">
+      <div class="panel-head"><h2>Account</h2></div>
+      <p class="hint">Changing the credentials rewrites the configuration file. The server restarts to apply them, so you will have to sign in again.</p>
+      <form id="account-form" class="form">
+        <label>Username<input id="a-username" type="text" autocomplete="username"></label>
+        <label>New password<input id="a-password" type="password" autocomplete="new-password"></label>
+        <label>Current password<input id="a-current" type="password" autocomplete="current-password"></label>
+        <div class="actions"><button type="submit" class="primary">Update credentials</button></div>
+      </form>
     </div>
   </section>
 </main>
@@ -80,6 +98,15 @@
       <button type="button" id="modal-cancel">Cancel</button>
       <button type="submit" class="primary" id="modal-submit">Save</button>
     </div>
+  </form>
+</div>
+
+<div class="modal hidden" id="login">
+  <form class="dialog" id="login-form">
+    <h2>Sign in</h2>
+    <label>Username<input id="l-username" type="text" autocomplete="username"></label>
+    <label>Password<input id="l-password" type="password" autocomplete="current-password"></label>
+    <div class="dialog-actions"><button type="submit" class="primary">Sign in</button></div>
   </form>
 </div>
 

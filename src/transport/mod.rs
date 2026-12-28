@@ -76,7 +76,7 @@ compile_error!("Only one of `native-tls` and `rustls` can be enabled");
 #[cfg(feature = "native-tls")]
 mod native_tls;
 #[cfg(feature = "native-tls")]
-use native_tls as tls;
+use self::native_tls as tls;
 #[cfg(feature = "rustls")]
 mod rustls;
 #[cfg(feature = "rustls")]

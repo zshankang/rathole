@@ -9,6 +9,8 @@ mod transport;
 
 #[cfg(feature = "gui")]
 pub mod gui;
+#[cfg(feature = "service")]
+pub mod service;
 #[cfg(feature = "server")]
 mod stats;
 #[cfg(feature = "web")]
@@ -23,6 +25,7 @@ use anyhow::Result;
 use std::path::PathBuf;
 use tokio::sync::{broadcast, mpsc};
 use tracing::{debug, info};
+use tracing_subscriber::EnvFilter;
 
 #[cfg(feature = "client")]
 mod client;
@@ -67,9 +70,52 @@ fn genkey(curve: Option<KeypairType>) -> Result<()> {
     crate::helper::feature_not_compile("nosie")
 }
 
+/// Initialize the global tracing subscriber
+pub fn init_tracing() {
+    #[cfg(feature = "console")]
+    {
+        console_subscriber::init();
+
+        tracing::info!("console_subscriber enabled");
+    }
+    #[cfg(not(feature = "console"))]
+    {
+        let is_atty = atty::is(atty::Stream::Stdout);
+
+        let level = "info"; // if RUST_LOG not present, use `info` level
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(
+                EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::from(level)),
+            )
+            .with_ansi(is_atty)
+            .try_init();
+    }
+}
+
 pub async fn run(args: Cli, shutdown_rx: broadcast::Receiver<bool>) -> Result<()> {
     if args.genkey.is_some() {
         return genkey(args.genkey.unwrap());
+    }
+
+    #[cfg(feature = "service")]
+    {
+        if args.uninstall_service {
+            return service::uninstall(&args.service_name);
+        }
+        if args.install_service {
+            return service::install(&args, &args.service_name);
+        }
+    }
+    #[cfg(not(feature = "service"))]
+    if args.install_service || args.uninstall_service {
+        crate::helper::feature_not_compile("service");
+    }
+
+    #[cfg(not(windows))]
+    if args.service_run {
+        return Err(anyhow::anyhow!(
+            "`--service-run` is only supported on Windows"
+        ));
     }
 
     // Raise `nofile` limit on linux and mac

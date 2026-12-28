@@ -42,7 +42,7 @@ cargo Features:      {}
 #[clap(group(
             ArgGroup::new("cmds")
                 .required(true)
-                .args(&["CONFIG", "genkey"]),
+                .args(&["CONFIG", "genkey", "uninstall-service"]),
         ))]
 pub struct Cli {
     /// The path to the configuration file
@@ -65,4 +65,22 @@ pub struct Cli {
     /// The DH function to use is x25519
     #[clap(long, arg_enum, value_name = "CURVE")]
     pub genkey: Option<Option<KeypairType>>,
+
+    /// Install rathole as a system service that starts on boot
+    ///
+    /// Requires root (Linux, macOS) or an administrator (Windows)
+    #[clap(long)]
+    pub install_service: bool,
+
+    /// Uninstall the system service
+    #[clap(long)]
+    pub uninstall_service: bool,
+
+    /// The name of the system service
+    #[clap(long, value_name = "NAME", default_value = "rathole")]
+    pub service_name: String,
+
+    /// Run as a system service. Used by the service manager
+    #[clap(long, hide = true)]
+    pub service_run: bool,
 }

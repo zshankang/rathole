@@ -231,6 +231,14 @@ fn default_heartbeat_interval() -> u64 {
     DEFAULT_HEARTBEAT_INTERVAL_SECS
 }
 
+/// TLS configuration of the web management UI
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct WebTlsConfig {
+    pub pkcs12: String,
+    pub pkcs12_password: MaskedString,
+}
+
 /// Configuration of the web management UI
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone)]
 #[serde(deny_unknown_fields)]
@@ -238,6 +246,8 @@ pub struct WebConfig {
     pub bind_addr: String,
     pub username: String,
     pub password: MaskedString,
+    /// Serve the UI over HTTPS if present
+    pub tls: Option<WebTlsConfig>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Default, PartialEq, Eq, Clone)]
@@ -321,6 +331,14 @@ impl Config {
             }
             if web.password.is_empty() {
                 bail!("The `password` of the web management UI is not set");
+            }
+            if let Some(tls) = &web.tls {
+                if tls.pkcs12.is_empty() {
+                    bail!("The `pkcs12` of the web management UI TLS is not set");
+                }
+                if tls.pkcs12_password.is_empty() {
+                    bail!("The `pkcs12_password` of the web management UI TLS is not set");
+                }
             }
         }
 

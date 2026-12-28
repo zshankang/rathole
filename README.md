@@ -25,6 +25,7 @@ rathole, like [frp](https://github.com/fatedier/frp) and [ngrok](https://github.
     - [Tuning](#tuning)
   - [Web Management UI](#web-management-ui)
   - [Client GUI](#client-gui)
+  - [Run as a system service](#run-as-a-system-service)
   - [Benchmark](#benchmark)
   - [Planning](#planning)
 
@@ -181,8 +182,12 @@ bind_addr = "0.0.0.1:8082"
 
 [server.web] # Optional. The web management UI is disabled if this block is absent
 bind_addr = "127.0.0.1:2334" # Necessary. The address the web UI listens at
-username = "admin" # Necessary. The username of HTTP basic auth
-password = "change_me" # Necessary. The password of HTTP basic auth
+username = "admin" # Necessary. The username used to sign in
+password = "change_me" # Necessary. The password used to sign in
+
+[server.web.tls] # Optional. Serve the UI over HTTPS if present
+pkcs12 = "identity.pfx" # Necessary. pkcs12 file of the certificate and private key
+pkcs12_password = "password" # Necessary. Password of the pkcs12 file
 ```
 
 ### Logging
@@ -214,16 +219,17 @@ username = "admin"
 password = "change_me"
 ```
 
-Restart the server, then open `http://127.0.0.1:2334/` and log in with the credentials above. The UI provides:
+Restart the server, then open `http://127.0.0.1:2334/` and sign in with the credentials above. The UI provides:
 
 - An overview of the uptime, the transport and the accumulated traffic
 - The list of services with their connection state, active/total connections and traffic counters
 - Adding, editing and removing services
 - A configuration editor with validation
+- An account page to change the username and the password
 
 All the changes are applied by rewriting the configuration file, so they rely on [hot-reload](#configuration) to take effect without a restart. Note that the file is rewritten in a normalized form: **comments and the original formatting are not preserved**.
 
-The UI is protected by HTTP basic auth. It can rewrite the configuration file, so only expose `server.web.bind_addr` to a trusted network.
+The UI is protected by a session cookie, and HTTP basic auth is still accepted for scripts and API clients. It can rewrite the configuration file, so only expose `server.web.bind_addr` to a trusted network, or put it behind the optional TLS block (or a TLS-terminating reverse proxy).
 
 ## Client GUI
 
@@ -242,6 +248,26 @@ Then run it with the path to a client configuration file:
 The GUI allows to edit every field of `[client]`, manage the services and the transport, start and stop the client, and watch its logs. The configuration is validated before being written, and an existing `[server]` block in the same file is preserved.
 
 Pre-built binaries are attached to the [release](https://github.com/rapiz1/rathole/releases) page.
+
+## Run as a system service
+
+`rathole` can install itself as a system service that starts on boot:
+
+```bash
+sudo ./rathole --server server.toml --install-service
+```
+
+On Windows, run the same command from an elevated prompt. The service can be customized and removed with:
+
+```bash
+./rathole --uninstall-service --service-name rathole
+```
+
+What is installed:
+
+- Linux: a systemd unit in `/etc/systemd/system/<name>.service`, enabled with `systemctl enable --now`
+- macOS: a launchd daemon in `/Library/LaunchDaemons/io.rathole.<name>.plist`, loaded with `launchctl`
+- Windows: a Windows service with the automatic start type. Its logs are written to `%ProgramData%athole\<name>.log`
 
 ## Benchmark
 

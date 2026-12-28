@@ -12,24 +12,32 @@ use crate::protocol::Digest;
 use crate::stats::{ServiceStatsMap, ServiceStatsSnapshot};
 use axum::{
     extract::{Path as AxumPath, State},
-    http::{header, Request, StatusCode},
+    http::{header, HeaderMap, Request, StatusCode},
     middleware::{self, Next},
     response::{Html, IntoResponse, Response},
     routing::{get, post, put},
     Json, Router,
 };
+use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tokio::fs;
 use tokio::sync::{broadcast, RwLock};
+use tokio::time;
 use tracing::{error, info};
+
+#[cfg(feature = "native-tls")]
+mod tls;
 
 const INDEX_HTML: &str = include_str!("assets/index.html");
 const APP_JS: &str = include_str!("assets/app.js");
 const STYLE_CSS: &str = include_str!("assets/style.css");
+
+const SESSION_COOKIE: &str = "rathole_session";
+const SESSION_TTL: Duration = Duration::from_secs(12 * 60 * 60);
 
 /// The shared state of the web management UI
 pub struct WebState {
@@ -40,6 +48,13 @@ pub struct WebState {
     stats: ServiceStatsMap,
     config_path: PathBuf,
     started: Instant,
+    username: String,
+    password: String,
+    // The expected value of the `Authorization` header, so that API clients can
+    // still use HTTP basic auth
+    basic_auth: String,
+    secure_cookies: bool,
+    sessions: RwLock<HashMap<String, Instant>>,
 }
 
 impl WebState {
@@ -48,6 +63,7 @@ impl WebState {
         services: Arc<RwLock<HashMap<Digest, ServerServiceConfig>>>,
         stats: ServiceStatsMap,
         config_path: PathBuf,
+        web: &WebConfig,
     ) -> WebState {
         WebState {
             config,
@@ -55,7 +71,44 @@ impl WebState {
             stats,
             config_path,
             started: Instant::now(),
+            username: web.username.clone(),
+            password: web.password.expose().to_owned(),
+            basic_auth: format!(
+                "Basic {}",
+                base64::encode(format!("{}:{}", web.username, web.password.expose()))
+            ),
+            secure_cookies: web.tls.is_some(),
+            sessions: RwLock::new(HashMap::new()),
         }
+    }
+
+    async fn session_is_valid(&self, token: &str) -> bool {
+        let mut sessions = self.sessions.write().await;
+        match sessions.get(token) {
+            Some(expiry) if *expiry > Instant::now() => true,
+            Some(_) => {
+                sessions.remove(token);
+                false
+            }
+            None => false,
+        }
+    }
+
+    async fn create_session(&self) -> String {
+        let mut token = vec![0u8; 32];
+        rand::thread_rng().fill_bytes(&mut token);
+        let token = hex::encode(token);
+
+        let mut sessions = self.sessions.write().await;
+        // Drop the expired sessions while we're at it
+        sessions.retain(|_, expiry| *expiry > Instant::now());
+        sessions.insert(token.clone(), Instant::now() + SESSION_TTL);
+
+        token
+    }
+
+    async fn remove_session(&self, token: &str) {
+        let _ = self.sessions.write().await.remove(token);
     }
 }
 
@@ -79,37 +132,58 @@ pub fn spawn(
             }
         };
 
-        let app = router(Arc::new(state), &config);
-        let server = axum::Server::bind(&addr)
-            .serve(app.into_make_service())
-            .with_graceful_shutdown(async move {
-                let _ = shutdown_rx.recv().await;
-            });
+        let app = router(Arc::new(state));
+        let shutdown = async move {
+            let _ = shutdown_rx.recv().await;
+        };
 
-        info!("Web management UI listening at http://{}", bind_addr);
+        let result = if let Some(tls_config) = &config.tls {
+            #[cfg(feature = "native-tls")]
+            {
+                let accept = match tls::TlsAccept::bind(
+                    addr,
+                    Path::new(&tls_config.pkcs12),
+                    tls_config.pkcs12_password.expose(),
+                )
+                .await
+                {
+                    Ok(accept) => accept,
+                    Err(e) => {
+                        error!("Failed to start the HTTPS web management UI: {:#}", e);
+                        return;
+                    }
+                };
 
-        if let Err(e) = server.await {
+                info!("Web management UI listening at https://{}", bind_addr);
+
+                axum::Server::builder(accept)
+                    .serve(app.into_make_service())
+                    .with_graceful_shutdown(shutdown)
+                    .await
+            }
+            #[cfg(not(feature = "native-tls"))]
+            {
+                let _ = tls_config;
+                error!("The web management UI is configured with TLS, but this binary doesn't support native-tls. Rebuild it with the `native-tls` feature");
+                return;
+            }
+        } else {
+            info!("Web management UI listening at http://{}", bind_addr);
+
+            axum::Server::bind(&addr)
+                .serve(app.into_make_service())
+                .with_graceful_shutdown(shutdown)
+                .await
+        };
+
+        if let Err(e) = result {
             error!("The web management UI exited with an error: {:#}", e);
         }
     })
 }
 
-struct Auth {
-    expected: String,
-}
-
-fn router(state: Arc<WebState>, config: &WebConfig) -> Router {
-    let auth = Arc::new(Auth {
-        expected: format!(
-            "Basic {}",
-            base64::encode(format!("{}:{}", config.username, &*config.password))
-        ),
-    });
-
-    Router::new()
-        .route("/", get(index))
-        .route("/assets/app.js", get(app_js))
-        .route("/assets/style.css", get(style_css))
+fn router(state: Arc<WebState>) -> Router {
+    let protected = Router::new()
         .route("/api/overview", get(overview))
         .route("/api/services", get(list_services).post(add_service))
         .route(
@@ -118,32 +192,77 @@ fn router(state: Arc<WebState>, config: &WebConfig) -> Router {
         )
         .route("/api/config", get(get_config).put(put_config))
         .route("/api/config/validate", post(validate_config))
-        .layer(middleware::from_fn_with_state(auth, authenticate))
+        .route("/api/account", put(update_account))
+        .layer(middleware::from_fn_with_state(state.clone(), authenticate));
+
+    Router::new()
+        .route("/", get(index))
+        .route("/assets/app.js", get(app_js))
+        .route("/assets/style.css", get(style_css))
+        .route("/api/session", get(session_info))
+        .route("/api/login", post(login))
+        .route("/api/logout", post(logout))
+        .merge(protected)
         .with_state(state)
 }
 
+fn session_token(headers: &HeaderMap) -> Option<String> {
+    let cookies = headers.get(header::COOKIE)?.to_str().ok()?;
+
+    cookies.split(';').find_map(|cookie| {
+        let mut parts = cookie.trim().splitn(2, '=');
+        match (parts.next(), parts.next()) {
+            (Some(name), Some(value)) if name == SESSION_COOKIE => Some(value.to_owned()),
+            _ => None,
+        }
+    })
+}
+
+async fn is_authenticated(state: &WebState, headers: &HeaderMap) -> bool {
+    if let Some(value) = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+    {
+        if value == state.basic_auth {
+            return true;
+        }
+    }
+
+    match session_token(headers) {
+        Some(token) => state.session_is_valid(&token).await,
+        None => false,
+    }
+}
+
 async fn authenticate<B>(
-    State(auth): State<Arc<Auth>>,
+    State(state): State<Arc<WebState>>,
     req: Request<B>,
     next: Next<B>,
 ) -> Response {
-    let authorized = req
-        .headers()
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .map(|v| v == auth.expected)
-        .unwrap_or(false);
-
-    if authorized {
+    if is_authenticated(&state, req.headers()).await {
         next.run(req).await
     } else {
-        (
-            StatusCode::UNAUTHORIZED,
-            [(header::WWW_AUTHENTICATE, "Basic realm=\"rathole\"")],
-            Json(serde_json::json!({"error": "Unauthorized"})),
-        )
-            .into_response()
+        unauthorized()
     }
+}
+
+fn unauthorized() -> Response {
+    (
+        StatusCode::UNAUTHORIZED,
+        [(header::WWW_AUTHENTICATE, "Basic realm=\"rathole\"")],
+        Json(serde_json::json!({"error": "Unauthorized"})),
+    )
+        .into_response()
+}
+
+fn session_cookie(token: &str, ttl: Duration, secure: bool) -> String {
+    format!(
+        "{}={}; HttpOnly; Path=/; Max-Age={}; SameSite=Strict{}",
+        SESSION_COOKIE,
+        token,
+        ttl.as_secs(),
+        if secure { "; Secure" } else { "" }
+    )
 }
 
 async fn index() -> Html<&'static str> {
@@ -165,6 +284,104 @@ async fn style_css() -> impl IntoResponse {
         [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
         STYLE_CSS,
     )
+}
+
+#[derive(Serialize)]
+struct SessionInfo {
+    authenticated: bool,
+    username: String,
+    tls: bool,
+}
+
+async fn session_info(State(state): State<Arc<WebState>>, headers: HeaderMap) -> Json<SessionInfo> {
+    Json(SessionInfo {
+        authenticated: is_authenticated(&state, &headers).await,
+        username: state.username.clone(),
+        tls: state.secure_cookies,
+    })
+}
+
+#[derive(Deserialize)]
+struct LoginRequest {
+    username: String,
+    password: String,
+}
+
+async fn login(
+    State(state): State<Arc<WebState>>,
+    Json(req): Json<LoginRequest>,
+) -> Result<Response, ApiError> {
+    if req.username != state.username || req.password != state.password {
+        // Slow down the brute force attempts
+        time::sleep(Duration::from_millis(500)).await;
+        return Err(ApiError::unauthorized("Invalid username or password"));
+    }
+
+    let token = state.create_session().await;
+
+    Ok((
+        [(
+            header::SET_COOKIE,
+            session_cookie(&token, SESSION_TTL, state.secure_cookies),
+        )],
+        Json(serde_json::json!({"ok": true})),
+    )
+        .into_response())
+}
+
+async fn logout(State(state): State<Arc<WebState>>, headers: HeaderMap) -> Response {
+    if let Some(token) = session_token(&headers) {
+        state.remove_session(&token).await;
+    }
+
+    (
+        [(
+            header::SET_COOKIE,
+            session_cookie("", Duration::from_secs(0), state.secure_cookies),
+        )],
+        Json(serde_json::json!({"ok": true})),
+    )
+        .into_response()
+}
+
+#[derive(Deserialize)]
+struct AccountUpdate {
+    username: String,
+    password: String,
+    current_password: String,
+}
+
+async fn update_account(
+    State(state): State<Arc<WebState>>,
+    Json(req): Json<AccountUpdate>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    if req.current_password != state.password {
+        return Err(ApiError::unauthorized("The current password is incorrect"));
+    }
+
+    let username = req.username.trim().to_owned();
+    if username.is_empty() {
+        return Err(ApiError::bad_request("The username must not be empty"));
+    }
+    if req.password.is_empty() {
+        return Err(ApiError::bad_request("The password must not be empty"));
+    }
+
+    mutate_config(&state, |config| {
+        let web = config
+            .server
+            .as_mut()
+            .and_then(|server| server.web.as_mut())
+            .ok_or_else(|| "The `[server.web]` block is missing".to_string())?;
+
+        web.username = username.clone();
+        web.password = req.password.clone().into();
+
+        Ok(())
+    })
+    .await?;
+
+    Ok(Json(serde_json::json!({"ok": true, "restart": true})))
 }
 
 #[derive(Serialize)]
@@ -479,6 +696,13 @@ impl ApiError {
         }
     }
 
+    fn unauthorized(message: impl Into<String>) -> ApiError {
+        ApiError {
+            status: StatusCode::UNAUTHORIZED,
+            message: message.into(),
+        }
+    }
+
     fn internal(message: impl Into<String>) -> ApiError {
         ApiError {
             status: StatusCode::INTERNAL_SERVER_ERROR,
@@ -511,10 +735,32 @@ mod tests {
     }
 
     #[test]
-    fn test_auth_header() {
-        let auth = Auth {
-            expected: format!("Basic {}", base64::encode("user:password")),
+    fn test_basic_auth_header() {
+        let web = WebConfig {
+            bind_addr: "127.0.0.1:2334".to_owned(),
+            username: "user".to_owned(),
+            password: "password".into(),
+            tls: None,
         };
-        assert_eq!(auth.expected, "Basic dXNlcjpwYXNzd29yZA==");
+
+        let state = WebState::new(
+            Arc::new(ServerConfig::default()),
+            Arc::new(RwLock::new(HashMap::new())),
+            ServiceStatsMap::new(),
+            PathBuf::from("server.toml"),
+            &web,
+        );
+
+        assert_eq!(state.basic_auth, "Basic dXNlcjpwYXNzd29yZA==");
+        assert!(!state.secure_cookies);
+    }
+
+    #[test]
+    fn test_session_cookie() {
+        assert_eq!(
+            session_cookie("abc", Duration::from_secs(60), false),
+            "rathole_session=abc; HttpOnly; Path=/; Max-Age=60; SameSite=Strict"
+        );
+        assert!(session_cookie("abc", Duration::from_secs(60), true).ends_with("; Secure"));
     }
 }

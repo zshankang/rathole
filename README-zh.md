@@ -24,6 +24,7 @@ rathole，类似于 [frp](https://github.com/fatedier/frp) 和 [ngrok](https://g
     - [Tuning](#tuning)
   - [Web 管理界面](#web-管理界面)
   - [客户端 GUI](#客户端-gui)
+  - [安装为系统服务](#安装为系统服务)
   - [Benchmark](#benchmark)
   - [Development Status](#development-status)
 
@@ -179,8 +180,12 @@ bind_addr = "0.0.0.1:8082"
 
 [server.web] # Optional. 不配置则关闭 Web 管理界面
 bind_addr = "127.0.0.1:2334" # Necessary. Web 管理界面监听的地址
-username = "admin" # Necessary. HTTP Basic Auth 的用户名
-password = "change_me" # Necessary. HTTP Basic Auth 的密码
+username = "admin" # Necessary. 登录用户名
+password = "change_me" # Necessary. 登录密码
+
+[server.web.tls] # Optional. 配置后使用 HTTPS 提供服务
+pkcs12 = "identity.pfx" # Necessary. 证书与私钥的 pkcs12 文件
+pkcs12_password = "password" # Necessary. pkcs12 文件的密码
 ```
 
 ### Logging
@@ -220,10 +225,11 @@ password = "change_me"
 - 服务列表，包含连接状态、当前/累计连接数与流量统计
 - 添加、修改、删除服务
 - 带校验的配置文件编辑器
+- 账号页面，可修改用户名与密码
 
 所有修改都是通过重写配置文件完成的，因此依赖 [热重载](#configuration) 在不重启的情况下生效。注意配置文件会被重写为规范格式，**注释和原有排版不会保留**。
 
-界面使用 HTTP Basic Auth 保护，并且可以改写配置文件，因此请只在可信网络中暴露 `server.web.bind_addr`。
+界面使用会话 Cookie 保护，同时仍然接受 HTTP Basic Auth 以便脚本调用。由于它可以改写配置文件，请只在可信网络中暴露 `server.web.bind_addr`，或配置可选的 TLS 块（也可以在前面放一层 TLS 反向代理）。
 
 ## 客户端 GUI
 
@@ -242,6 +248,26 @@ cargo build --release --features gui
 GUI 可以编辑 `[client]` 的所有字段、管理服务与传输层、启动/停止客户端，并实时查看日志。配置在写入前会经过校验，同一文件中已有的 `[server]` 块会被原样保留。
 
 预编译的二进制文件会随 [release](https://github.com/rapiz1/rathole/releases) 页面一起发布。
+
+## 安装为系统服务
+
+`rathole` 可以把自身安装为开机自启的系统服务：
+
+```bash
+sudo ./rathole --server server.toml --install-service
+```
+
+Windows 上请以管理员身份运行同样的命令。卸载方式：
+
+```bash
+./rathole --uninstall-service --service-name rathole
+```
+
+各平台的安装内容：
+
+- Linux：`/etc/systemd/system/<name>.service`，并通过 `systemctl enable --now` 启用
+- macOS：`/Library/LaunchDaemons/io.rathole.<name>.plist`，通过 `launchctl` 加载
+- Windows：自动启动类型的 Windows 服务，日志写入 `%ProgramData%athole\<name>.log`
 
 ## Benchmark
 

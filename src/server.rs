@@ -256,6 +256,7 @@ impl<T: 'static + Transport> Server<T> {
             self.services.clone(),
             self.stats.clone(),
             self.config_path.clone(),
+            &web_config,
         );
         Some(crate::web::spawn(web_config, state, shutdown_rx))
     }
