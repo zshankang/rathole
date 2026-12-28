@@ -1,0 +1,21 @@
+# A server configuration with the web management UI enabled
+#
+# Run `rathole --server server.toml`, then open http://127.0.0.1:2334/
+# and log in with the credentials below.
+#
+# Only the `rathole` binaries built with the `web` feature (enabled by default)
+# can serve the management UI.
+
+[server]
+bind_addr = "0.0.0.0:2333"
+default_token = "use_a_secret_that_only_you_know"
+
+[server.web]
+# Bind to 127.0.0.1 unless the UI must be reachable from the outside.
+# The UI can rewrite the configuration file, so protect it carefully.
+bind_addr = "127.0.0.1:2334"
+username = "admin"
+password = "change_me"
+
+[server.services.my_nas_ssh]
+bind_addr = "0.0.0.0:5202"

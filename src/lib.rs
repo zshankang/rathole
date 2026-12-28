@@ -7,12 +7,20 @@ mod multi_map;
 mod protocol;
 mod transport;
 
+#[cfg(feature = "gui")]
+pub mod gui;
+#[cfg(feature = "server")]
+mod stats;
+#[cfg(feature = "web")]
+mod web;
+
 pub use cli::Cli;
 use cli::KeypairType;
 pub use config::Config;
 pub use constants::UDP_BUFFER_SIZE;
 
 use anyhow::Result;
+use std::path::PathBuf;
 use tokio::sync::{broadcast, mpsc};
 use tracing::{debug, info};
 
@@ -68,8 +76,8 @@ pub async fn run(args: Cli, shutdown_rx: broadcast::Receiver<bool>) -> Result<()
     fdlimit::raise_fd_limit();
 
     // Spawn a config watcher. The watcher will send a initial signal to start the instance with a config
-    let config_path = args.config_path.as_ref().unwrap();
-    let mut cfg_watcher = ConfigWatcherHandle::new(config_path, shutdown_rx).await?;
+    let config_path = args.config_path.as_ref().unwrap().clone();
+    let mut cfg_watcher = ConfigWatcherHandle::new(&config_path, shutdown_rx).await?;
 
     // shutdown_tx owns the instance
     let (shutdown_tx, _) = broadcast::channel(1);
@@ -96,6 +104,7 @@ pub async fn run(args: Cli, shutdown_rx: broadcast::Receiver<bool>) -> Result<()
                         args.clone(),
                         shutdown_tx.subscribe(),
                         service_update_rx,
+                        config_path.clone(),
                     )),
                     service_update_tx,
                 ));
@@ -114,11 +123,14 @@ pub async fn run(args: Cli, shutdown_rx: broadcast::Receiver<bool>) -> Result<()
     Ok(())
 }
 
+// `config_path` is only used by the server
+#[cfg_attr(not(feature = "server"), allow(unused_variables))]
 async fn run_instance(
     config: Config,
     args: Cli,
     shutdown_rx: broadcast::Receiver<bool>,
     service_update: mpsc::Receiver<ConfigChange>,
+    config_path: PathBuf,
 ) -> Result<()> {
     match determine_run_mode(&config, &args) {
         RunMode::Undetermine => panic!("Cannot determine running as a server or a client"),
@@ -132,7 +144,7 @@ async fn run_instance(
             #[cfg(not(feature = "server"))]
             crate::helper::feature_not_compile("server");
             #[cfg(feature = "server")]
-            run_server(config, shutdown_rx, service_update).await
+            run_server(config, shutdown_rx, service_update, config_path).await
         }
     }
 }

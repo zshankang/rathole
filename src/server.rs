@@ -8,6 +8,7 @@ use crate::protocol::{
     self, read_auth, read_hello, Ack, ControlChannelCmd, DataChannelCmd, Hello, UdpTraffic,
     HASH_WIDTH_IN_BYTES,
 };
+use crate::stats::{ConnectionGuard, ServiceStats, ServiceStatsMap};
 use crate::transport::{SocketOpts, TcpTransport, Transport};
 use anyhow::{anyhow, bail, Context, Result};
 use backoff::backoff::Backoff;
@@ -15,6 +16,7 @@ use backoff::ExponentialBackoff;
 
 use rand::RngCore;
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{self, copy_bidirectional, AsyncReadExt, AsyncWriteExt};
@@ -43,6 +45,7 @@ pub async fn run_server(
     config: Config,
     shutdown_rx: broadcast::Receiver<bool>,
     update_rx: mpsc::Receiver<ConfigChange>,
+    config_path: PathBuf,
 ) -> Result<()> {
     let config = match config.server {
             Some(config) => config,
@@ -53,13 +56,13 @@ pub async fn run_server(
 
     match config.transport.transport_type {
         TransportType::Tcp => {
-            let mut server = Server::<TcpTransport>::from(config).await?;
+            let mut server = Server::<TcpTransport>::from(config, config_path).await?;
             server.run(shutdown_rx, update_rx).await?;
         }
         TransportType::Tls => {
             #[cfg(any(feature = "native-tls", feature = "rustls"))]
             {
-                let mut server = Server::<TlsTransport>::from(config).await?;
+                let mut server = Server::<TlsTransport>::from(config, config_path).await?;
                 server.run(shutdown_rx, update_rx).await?;
             }
             #[cfg(not(any(feature = "native-tls", feature = "rustls")))]
@@ -68,7 +71,7 @@ pub async fn run_server(
         TransportType::Noise => {
             #[cfg(feature = "noise")]
             {
-                let mut server = Server::<NoiseTransport>::from(config).await?;
+                let mut server = Server::<NoiseTransport>::from(config, config_path).await?;
                 server.run(shutdown_rx, update_rx).await?;
             }
             #[cfg(not(feature = "noise"))]
@@ -77,7 +80,7 @@ pub async fn run_server(
         TransportType::Websocket => {
             #[cfg(any(feature = "websocket-native-tls", feature = "websocket-rustls"))]
             {
-                let mut server = Server::<WebsocketTransport>::from(config).await?;
+                let mut server = Server::<WebsocketTransport>::from(config, config_path).await?;
                 server.run(shutdown_rx, update_rx).await?;
             }
             #[cfg(not(any(feature = "websocket-native-tls", feature = "websocket-rustls")))]
@@ -103,6 +106,10 @@ struct Server<T: Transport> {
     control_channels: Arc<RwLock<ControlChannelMap<T>>>,
     // Wrapper around the transport layer
     transport: Arc<T>,
+    // Runtime statistics of the services, shared with the web management UI
+    stats: ServiceStatsMap,
+    // The path of the configuration file, used by the web management UI
+    config_path: PathBuf,
 }
 
 // Generate a hash map of services which is indexed by ServiceDigest
@@ -118,7 +125,7 @@ fn generate_service_hashmap(
 
 impl<T: 'static + Transport> Server<T> {
     // Create a server from `[server]`
-    pub async fn from(config: ServerConfig) -> Result<Server<T>> {
+    pub async fn from(config: ServerConfig, config_path: PathBuf) -> Result<Server<T>> {
         let config = Arc::new(config);
         let services = Arc::new(RwLock::new(generate_service_hashmap(&config)));
         let control_channels = Arc::new(RwLock::new(ControlChannelMap::new()));
@@ -128,6 +135,8 @@ impl<T: 'static + Transport> Server<T> {
             services,
             control_channels,
             transport,
+            stats: ServiceStatsMap::new(),
+            config_path,
         })
     }
 
@@ -144,6 +153,14 @@ impl<T: 'static + Transport> Server<T> {
             .await
             .with_context(|| "Failed to listen at `server.bind_addr`")?;
         info!("Listening at {}", self.config.bind_addr);
+
+        // Spawn the web management UI if it's configured
+        #[cfg(feature = "web")]
+        let web_handle = self.spawn_web(shutdown_rx.resubscribe());
+        #[cfg(not(feature = "web"))]
+        if self.config.web.is_some() {
+            warn!("The web management UI is configured but not compiled in this binary. Rebuild with the `web` feature to enable it");
+        }
 
         // Retry at least every 100ms
         let mut backoff = ExponentialBackoff {
@@ -187,8 +204,9 @@ impl<T: 'static + Transport> Server<T> {
                                             let services = self.services.clone();
                                             let control_channels = self.control_channels.clone();
                                             let server_config = self.config.clone();
+                                            let stats = self.stats.clone();
                                             tokio::spawn(async move {
-                                                if let Err(err) = handle_connection(conn, services, control_channels, server_config).await {
+                                                if let Err(err) = handle_connection(conn, services, control_channels, server_config, stats).await {
                                                     error!("{:#}", err);
                                                 }
                                             }.instrument(info_span!("connection", %addr)));
@@ -217,9 +235,29 @@ impl<T: 'static + Transport> Server<T> {
             }
         }
 
+        #[cfg(feature = "web")]
+        if let Some(handle) = web_handle {
+            let _ = handle.await;
+        }
+
         info!("Shutdown");
 
         Ok(())
+    }
+
+    #[cfg(feature = "web")]
+    fn spawn_web(
+        &self,
+        shutdown_rx: broadcast::Receiver<bool>,
+    ) -> Option<tokio::task::JoinHandle<()>> {
+        let web_config = self.config.web.clone()?;
+        let state = crate::web::WebState::new(
+            self.config.clone(),
+            self.services.clone(),
+            self.stats.clone(),
+            self.config_path.clone(),
+        );
+        Some(crate::web::spawn(web_config, state, shutdown_rx))
     }
 
     async fn handle_hot_reload(&mut self, e: ConfigChange) {
@@ -227,6 +265,7 @@ impl<T: 'static + Transport> Server<T> {
             ConfigChange::ServerChange(server_change) => match server_change {
                 ServerServiceChange::Add(cfg) => {
                     let hash = protocol::digest(cfg.name.as_bytes());
+                    let _ = self.stats.get(&cfg.name).await;
                     let mut wg = self.services.write().await;
                     let _ = wg.insert(hash, cfg);
 
@@ -236,6 +275,7 @@ impl<T: 'static + Transport> Server<T> {
                 ServerServiceChange::Delete(s) => {
                     let hash = protocol::digest(s.as_bytes());
                     let _ = self.services.write().await.remove(&hash);
+                    self.stats.remove(&s).await;
 
                     let mut wg = self.control_channels.write().await;
                     let _ = wg.remove1(&hash);
@@ -252,6 +292,7 @@ async fn handle_connection<T: 'static + Transport>(
     services: Arc<RwLock<HashMap<ServiceDigest, ServerServiceConfig>>>,
     control_channels: Arc<RwLock<ControlChannelMap<T>>>,
     server_config: Arc<ServerConfig>,
+    stats: ServiceStatsMap,
 ) -> Result<()> {
     // Read hello
     let hello = read_hello(&mut conn).await?;
@@ -263,6 +304,7 @@ async fn handle_connection<T: 'static + Transport>(
                 control_channels,
                 service_digest,
                 server_config,
+                stats,
             )
             .await?;
         }
@@ -279,6 +321,7 @@ async fn do_control_channel_handshake<T: 'static + Transport>(
     control_channels: Arc<RwLock<ControlChannelMap<T>>>,
     service_digest: ServiceDigest,
     server_config: Arc<ServerConfig>,
+    stats: ServiceStatsMap,
 ) -> Result<()> {
     info!("Try to handshake a control channel");
 
@@ -348,8 +391,15 @@ async fn do_control_channel_handshake<T: 'static + Transport>(
         conn.flush().await?;
 
         info!(service = %service_config.name, "Control channel established");
-        let handle =
-            ControlChannelHandle::new(conn, service_config, server_config.heartbeat_interval);
+        let service_stats = stats.get(&service_config.name).await;
+        let epoch = service_stats.set_connected();
+        let handle = ControlChannelHandle::new(
+            conn,
+            service_config,
+            server_config.heartbeat_interval,
+            service_stats,
+            epoch,
+        );
 
         // Insert the new handle
         let _ = h.insert(service_digest, session_key, handle);
@@ -403,6 +453,8 @@ where
         conn: T::Stream,
         service: ServerServiceConfig,
         heartbeat_interval: u64,
+        stats: Arc<ServiceStats>,
+        epoch: u64,
     ) -> ControlChannelHandle<T> {
         // Create a shutdown channel
         let (shutdown_tx, shutdown_rx) = broadcast::channel::<bool>(1);
@@ -427,6 +479,7 @@ where
 
         let shutdown_rx_clone = shutdown_tx.subscribe();
         let bind_addr = service.bind_addr.clone();
+        let pool_stats = stats.clone();
         match service.service_type {
             ServiceType::Tcp => tokio::spawn(
                 async move {
@@ -435,6 +488,7 @@ where
                         data_ch_rx,
                         data_ch_req_tx,
                         shutdown_rx_clone,
+                        pool_stats,
                     )
                     .await
                     .with_context(|| "Failed to run TCP connection pool")
@@ -451,6 +505,7 @@ where
                         data_ch_rx,
                         data_ch_req_tx,
                         shutdown_rx_clone,
+                        pool_stats,
                     )
                     .await
                     .with_context(|| "Failed to run TCP connection pool")
@@ -476,6 +531,7 @@ where
                 if let Err(err) = ch.run().await {
                     error!("{:#}", err);
                 }
+                stats.set_disconnected(epoch);
             }
             .instrument(Span::current()),
         );
@@ -628,6 +684,7 @@ async fn run_tcp_connection_pool<T: Transport>(
     mut data_ch_rx: mpsc::Receiver<T::Stream>,
     data_ch_req_tx: mpsc::UnboundedSender<bool>,
     shutdown_rx: broadcast::Receiver<bool>,
+    stats: Arc<ServiceStats>,
 ) -> Result<()> {
     let mut visitor_rx = tcp_listen_and_send(bind_addr, data_ch_req_tx.clone(), shutdown_rx);
     let cmd = bincode::serialize(&DataChannelCmd::StartForwardTcp).unwrap();
@@ -636,8 +693,14 @@ async fn run_tcp_connection_pool<T: Transport>(
         loop {
             if let Some(mut ch) = data_ch_rx.recv().await {
                 if write_and_flush(&mut ch, &cmd).await.is_ok() {
+                    let stats = stats.clone();
                     tokio::spawn(async move {
-                        let _ = copy_bidirectional(&mut ch, &mut visitor).await;
+                        let _guard = ConnectionGuard::new(stats.clone());
+                        if let Ok((to_visitor, from_visitor)) =
+                            copy_bidirectional(&mut ch, &mut visitor).await
+                        {
+                            stats.add_bytes(from_visitor, to_visitor);
+                        }
                     });
                     break;
                 } else {
@@ -662,6 +725,7 @@ async fn run_udp_connection_pool<T: Transport>(
     mut data_ch_rx: mpsc::Receiver<T::Stream>,
     _data_ch_req_tx: mpsc::UnboundedSender<bool>,
     mut shutdown_rx: broadcast::Receiver<bool>,
+    stats: Arc<ServiceStats>,
 ) -> Result<()> {
     // TODO: Load balance
 
@@ -688,17 +752,20 @@ async fn run_udp_connection_pool<T: Transport>(
     write_and_flush(&mut conn, &cmd).await?;
 
     let mut buf = [0u8; UDP_BUFFER_SIZE];
+    let _guard = ConnectionGuard::new(stats.clone());
     loop {
         tokio::select! {
             // Forward inbound traffic to the client
             val = l.recv_from(&mut buf) => {
                 let (n, from) = val?;
+                stats.add_bytes(n as u64, 0);
                 UdpTraffic::write_slice(&mut conn, from, &buf[..n]).await?;
             },
 
             // Forward outbound traffic from the client to the visitor
             hdr_len = conn.read_u8() => {
                 let t = UdpTraffic::read(&mut conn, hdr_len?).await?;
+                stats.add_bytes(0, t.data.len() as u64);
                 l.send_to(&t.data, t.from).await?;
             }
 

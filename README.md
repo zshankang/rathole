@@ -23,6 +23,8 @@ rathole, like [frp](https://github.com/fatedier/frp) and [ngrok](https://github.
   - [Configuration](#configuration)
     - [Logging](#logging)
     - [Tuning](#tuning)
+  - [Web Management UI](#web-management-ui)
+  - [Client GUI](#client-gui)
   - [Benchmark](#benchmark)
   - [Planning](#planning)
 
@@ -33,7 +35,9 @@ rathole, like [frp](https://github.com/fatedier/frp) and [ngrok](https://github.
 - **High Performance** Much higher throughput can be achieved than frp, and more stable when handling a large volume of connections. See [Benchmark](#benchmark)
 - **Low Resource Consumption** Consumes much fewer memory than similar tools. See [Benchmark](#benchmark). [The binary can be](docs/build-guide.md) **as small as ~500KiB** to fit the constraints of devices, like embedded devices as routers.
 - **Security** Tokens of services are mandatory and service-wise. The server and clients are responsible for their own configs. With the optional Noise Protocol, encryption can be configured at ease. No need to create a self-signed certificate! TLS is also supported.
-- **Hot Reload** Services can be added or removed dynamically by hot-reloading the configuration file. HTTP API is WIP.
+- **Hot Reload** Services can be added or removed dynamically by hot-reloading the configuration file.
+- **Web Management UI** The server ships with a built-in web UI to watch the services, the traffic and to edit the configuration. See [Web Management UI](#web-management-ui)
+- **Client GUI** A native desktop GUI is available to configure and run the client without touching TOML files. See [Client GUI](#client-gui)
 
 ## Quickstart
 
@@ -174,6 +178,11 @@ nodelay = true # Optional. Same as the client
 
 [server.services.service2]
 bind_addr = "0.0.0.1:8082"
+
+[server.web] # Optional. The web management UI is disabled if this block is absent
+bind_addr = "127.0.0.1:2334" # Necessary. The address the web UI listens at
+username = "admin" # Necessary. The username of HTTP basic auth
+password = "change_me" # Necessary. The password of HTTP basic auth
 ```
 
 ### Logging
@@ -194,6 +203,46 @@ From v0.4.7, rathole enables TCP_NODELAY by default, which should benefit the la
 
 If the bandwidth is more important, TCP_NODELAY can be opted out with `nodelay = false`.
 
+## Web Management UI
+
+The server can serve a small web UI to watch and manage the services at runtime. It's compiled in by default (the `web` feature) and is enabled by adding a `[server.web]` block to the configuration:
+
+```toml
+[server.web]
+bind_addr = "127.0.0.1:2334"
+username = "admin"
+password = "change_me"
+```
+
+Restart the server, then open `http://127.0.0.1:2334/` and log in with the credentials above. The UI provides:
+
+- An overview of the uptime, the transport and the accumulated traffic
+- The list of services with their connection state, active/total connections and traffic counters
+- Adding, editing and removing services
+- A configuration editor with validation
+
+All the changes are applied by rewriting the configuration file, so they rely on [hot-reload](#configuration) to take effect without a restart. Note that the file is rewritten in a normalized form: **comments and the original formatting are not preserved**.
+
+The UI is protected by HTTP basic auth. It can rewrite the configuration file, so only expose `server.web.bind_addr` to a trusted network.
+
+## Client GUI
+
+A native desktop GUI for the client is built as a separate binary, `rathole-gui`. It's not enabled by default. Build it with:
+
+```bash
+cargo build --release --features gui
+```
+
+Then run it with the path to a client configuration file:
+
+```bash
+./rathole-gui client.toml
+```
+
+The GUI allows to edit every field of `[client]`, manage the services and the transport, start and stop the client, and watch its logs. The configuration is validated before being written, and an existing `[server]` block in the same file is preserved.
+
+Pre-built binaries are attached to the [release](https://github.com/rapiz1/rathole/releases) page.
+
 ## Benchmark
 
 rathole has similar latency to [frp](https://github.com/fatedier/frp), but can handle a more connections, provide larger bandwidth, with less memory usage.
@@ -209,6 +258,7 @@ For more details, see the separate page [Benchmark](./docs/benchmark.md).
 
 ## Planning
 
-- [ ] HTTP APIs for configuration
+- [x] Web management UI for the server
+- [x] GUI for the client
 
 [Out of Scope](./docs/out-of-scope.md) lists features that are not planned to be implemented and why.

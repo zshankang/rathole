@@ -22,6 +22,8 @@ rathole，类似于 [frp](https://github.com/fatedier/frp) 和 [ngrok](https://g
   - [Configuration](#configuration)
     - [Logging](#logging)
     - [Tuning](#tuning)
+  - [Web 管理界面](#web-管理界面)
+  - [客户端 GUI](#客户端-gui)
   - [Benchmark](#benchmark)
   - [Development Status](#development-status)
 
@@ -32,7 +34,9 @@ rathole，类似于 [frp](https://github.com/fatedier/frp) 和 [ngrok](https://g
 - **高性能** 具有更高的吞吐量，高并发下更稳定。见[Benchmark](#benchmark)
 - **低资源消耗** 内存占用远低于同类工具。见[Benchmark](#benchmark)。[二进制文件最小](docs/build-guide.md)可以到 **~500KiB**，可以部署在嵌入式设备如路由器上。
 - **安全性** 每个服务单独强制鉴权。Server 和 Client 负责各自的配置。使用 Noise Protocol 可以简单地配置传输加密，而不需要自签证书。同时也支持 TLS。
-- **热重载** 支持配置文件热重载，动态修改端口转发服务。HTTP API 正在开发中。
+- **热重载** 支持配置文件热重载，动态修改端口转发服务。
+- **Web 管理界面** 服务端内置 Web 管理界面，可以查看服务状态与流量，并直接编辑配置。见 [Web 管理界面](#web-管理界面)
+- **客户端 GUI** 提供原生桌面 GUI，无需手动编辑 TOML 即可配置并运行客户端。见 [客户端 GUI](#客户端-gui)
 
 ## Quickstart
 
@@ -172,6 +176,11 @@ nodelay = true # Optional. Same as the client
 
 [server.services.service2]
 bind_addr = "0.0.0.1:8082"
+
+[server.web] # Optional. 不配置则关闭 Web 管理界面
+bind_addr = "127.0.0.1:2334" # Necessary. Web 管理界面监听的地址
+username = "admin" # Necessary. HTTP Basic Auth 的用户名
+password = "change_me" # Necessary. HTTP Basic Auth 的密码
 ```
 
 ### Logging
@@ -194,6 +203,46 @@ RUST_LOG=error ./rathole config.toml
 
 如果带宽更重要，比如网盘类应用，TCP_NODELAY 仍然可以通过配置 `nodelay = false` 关闭。
 
+## Web 管理界面
+
+服务端可以提供一个轻量的 Web 管理界面，用于在运行时查看和管理各个服务。该功能默认编译进二进制（`web` feature），只需在配置中添加 `[server.web]` 块即可启用：
+
+```toml
+[server.web]
+bind_addr = "127.0.0.1:2334"
+username = "admin"
+password = "change_me"
+```
+
+重启服务端后，打开 `http://127.0.0.1:2334/`，使用上面的用户名和密码登录。界面提供：
+
+- 运行时间、传输层与累计流量概览
+- 服务列表，包含连接状态、当前/累计连接数与流量统计
+- 添加、修改、删除服务
+- 带校验的配置文件编辑器
+
+所有修改都是通过重写配置文件完成的，因此依赖 [热重载](#configuration) 在不重启的情况下生效。注意配置文件会被重写为规范格式，**注释和原有排版不会保留**。
+
+界面使用 HTTP Basic Auth 保护，并且可以改写配置文件，因此请只在可信网络中暴露 `server.web.bind_addr`。
+
+## 客户端 GUI
+
+客户端提供了一个原生桌面 GUI，作为单独的二进制 `rathole-gui` 发布，默认不编译。编译方式：
+
+```bash
+cargo build --release --features gui
+```
+
+运行时传入客户端配置文件的路径：
+
+```bash
+./rathole-gui client.toml
+```
+
+GUI 可以编辑 `[client]` 的所有字段、管理服务与传输层、启动/停止客户端，并实时查看日志。配置在写入前会经过校验，同一文件中已有的 `[server]` 块会被原样保留。
+
+预编译的二进制文件会随 [release](https://github.com/rapiz1/rathole/releases) 页面一起发布。
+
 ## Benchmark
 
 rathole 的延迟与 [frp](https://github.com/fatedier/frp) 相近，在高并发情况下表现更好，能提供更大的带宽，内存占用更少。
@@ -214,6 +263,7 @@ rathole 的延迟与 [frp](https://github.com/fatedier/frp) 相近，在高并�
 - [x] 支持 TLS
 - [x] 支持 UDP
 - [x] 热重载
-- [ ] 用于配置的 HTTP APIs
+- [x] 服务端 Web 管理界面
+- [x] 客户端 GUI
 
 [Out of Scope](./docs/out-of-scope.md) 列举了没有计划开发的特性并说明了原因。

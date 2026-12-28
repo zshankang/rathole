@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>rathole · server</title>
+<link rel="stylesheet" href="/assets/style.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand"><span class="logo">r</span><span>rathole</span><span class="muted">server</span></div>
+  <div class="meta"><span id="meta-version" class="pill"></span><span id="meta-uptime" class="pill"></span></div>
+</header>
+
+<nav class="tabs">
+  <button class="tab-button active" data-tab="overview">Overview</button>
+  <button class="tab-button" data-tab="services">Services</button>
+  <button class="tab-button" data-tab="config">Configuration</button>
+</nav>
+
+<main>
+  <section id="tab-overview" class="tab active">
+    <div class="cards" id="cards"></div>
+    <div class="panel">
+      <div class="panel-head"><h2>Runtime</h2><span class="muted" id="refresh-hint">Auto refresh every 2s</span></div>
+      <table class="kv" id="runtime"></table>
+    </div>
+  </section>
+
+  <section id="tab-services" class="tab">
+    <div class="panel">
+      <div class="panel-head">
+        <h2>Services</h2>
+        <button class="primary" id="add-service">Add service</button>
+      </div>
+      <table class="grid" id="services">
+        <thead>
+          <tr>
+            <th>Name</th><th>Type</th><th>Bind</th><th>Status</th>
+            <th class="num">Active</th><th class="num">Total</th>
+            <th class="num">In</th><th class="num">Out</th><th></th>
+          </tr>
+        </thead>
+        <tbody id="services-body"></tbody>
+      </table>
+      <p class="empty hidden" id="services-empty">No services yet. Click "Add service" to create one.</p>
+    </div>
+  </section>
+
+  <section id="tab-config" class="tab">
+    <div class="panel">
+      <div class="panel-head">
+        <h2>Configuration</h2>
+        <div class="actions">
+          <button id="reload-config">Reload</button>
+          <button id="validate-config">Validate</button>
+          <button class="primary" id="save-config">Save &amp; apply</button>
+        </div>
+      </div>
+      <p class="hint" id="config-hint">The configuration file is rewritten in place. With hot-reload enabled the changes are applied without restarting.</p>
+      <textarea id="config-editor" spellcheck="false" autocomplete="off"></textarea>
+    </div>
+  </section>
+</main>
+
+<div class="modal hidden" id="modal">
+  <form class="dialog" id="service-form">
+    <h2 id="modal-title">Add service</h2>
+    <label>Name<input id="f-name" type="text" placeholder="my_nas_ssh" autocomplete="off"></label>
+    <label>Type
+      <select id="f-type">
+        <option value="tcp">tcp</option>
+        <option value="udp">udp</option>
+      </select>
+    </label>
+    <label>Bind address<input id="f-bind" type="text" placeholder="0.0.0.0:5202" autocomplete="off"></label>
+    <label>Token<input id="f-token" type="password" placeholder="leave blank to keep the current token" autocomplete="new-password"></label>
+    <label class="checkbox"><input id="f-keep-token" type="checkbox"> Keep the current token</label>
+    <div class="dialog-actions">
+      <button type="button" id="modal-cancel">Cancel</button>
+      <button type="submit" class="primary" id="modal-submit">Save</button>
+    </div>
+  </form>
+</div>
+
+<div class="toast hidden" id="toast"></div>
+
+<script src="/assets/app.js"></script>
+</body>
+</html>

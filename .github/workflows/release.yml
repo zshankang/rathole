@@ -144,6 +144,52 @@ jobs:
           files: target/${{ matrix.target }}/release/rathole-${{ matrix.target }}.zip
           generate_release_notes: true
           draft: true
+  gui:
+    name: GUI build for ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            exe: rathole-gui
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            exe: rathole-gui
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            exe: rathole-gui.exe
+    steps:
+      - uses: actions/checkout@v2
+      - uses: actions-rs/toolchain@v1
+        with:
+          profile: minimal
+          default: true
+      - name: Install OpenSSL
+        if: matrix.os == 'ubuntu-latest'
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libssl-dev
+      - name: Install target
+        run: rustup target add ${{ matrix.target }}
+      - name: Build release
+        run: cargo build --release --target ${{ matrix.target }} --features gui
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rathole-gui-${{ matrix.target }}
+          path: target/${{ matrix.target }}/release/${{ matrix.exe }}
+      - name: Zip Release
+        uses: TheDoctor0/zip-release@0.6.1
+        with:
+          type: zip
+          filename: rathole-gui-${{ matrix.target }}.zip
+          directory: target/${{ matrix.target }}/release/
+          path: ${{ matrix.exe }}
+      - name: Publish
+        uses: softprops/action-gh-release@v1
+        if: startsWith(github.ref, 'refs/tags/')
+        with:
+          files: target/${{ matrix.target }}/release/rathole-gui-${{ matrix.target }}.zip
+          draft: true
+
   docker:
     name: Publish to Docker Hub
     if: startsWith(github.ref, 'refs/tags/')

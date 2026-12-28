@@ -34,9 +34,22 @@ impl Deref for MaskedString {
     }
 }
 
+impl MaskedString {
+    /// Expose the inner string. Only used where the value must be edited or written
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
 impl From<&str> for MaskedString {
     fn from(s: &str) -> MaskedString {
         MaskedString(String::from(s))
+    }
+}
+
+impl From<String> for MaskedString {
+    fn from(s: String) -> MaskedString {
+        MaskedString(s)
     }
 }
 
@@ -204,17 +217,27 @@ pub struct ClientConfig {
     pub remote_addr: String,
     pub default_token: Option<MaskedString>,
     pub prefer_ipv6: Option<bool>,
-    pub services: HashMap<String, ClientServiceConfig>,
-    #[serde(default)]
-    pub transport: TransportConfig,
     #[serde(default = "default_heartbeat_timeout")]
     pub heartbeat_timeout: u64,
     #[serde(default = "default_client_retry_interval")]
     pub retry_interval: u64,
+    #[serde(default)]
+    pub services: HashMap<String, ClientServiceConfig>,
+    #[serde(default)]
+    pub transport: TransportConfig,
 }
 
 fn default_heartbeat_interval() -> u64 {
     DEFAULT_HEARTBEAT_INTERVAL_SECS
+}
+
+/// Configuration of the web management UI
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct WebConfig {
+    pub bind_addr: String,
+    pub username: String,
+    pub password: MaskedString,
 }
 
 #[derive(Debug, Serialize, Deserialize, Default, PartialEq, Eq, Clone)]
@@ -222,11 +245,14 @@ fn default_heartbeat_interval() -> u64 {
 pub struct ServerConfig {
     pub bind_addr: String,
     pub default_token: Option<MaskedString>,
+    #[serde(default = "default_heartbeat_interval")]
+    pub heartbeat_interval: u64,
+    #[serde(default)]
     pub services: HashMap<String, ServerServiceConfig>,
     #[serde(default)]
     pub transport: TransportConfig,
-    #[serde(default = "default_heartbeat_interval")]
-    pub heartbeat_interval: u64,
+    /// The web management UI is disabled if this block is absent
+    pub web: Option<WebConfig>,
 }
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone)]
@@ -237,21 +263,38 @@ pub struct Config {
 }
 
 impl Config {
-    fn from_str(s: &str) -> Result<Config> {
-        let mut config: Config = toml::from_str(s).with_context(|| "Failed to parse the config")?;
+    /// Parse the configuration without validating or normalizing it
+    ///
+    /// Used by the web management UI to modify the configuration file while
+    /// keeping the values written by the user untouched.
+    pub(crate) fn parse_str(s: &str) -> Result<Config> {
+        toml::from_str(s).with_context(|| "Failed to parse the config")
+    }
 
-        if let Some(server) = config.server.as_mut() {
+    fn from_str(s: &str) -> Result<Config> {
+        let mut config = Config::parse_str(s)?;
+        config.validate()?;
+        Ok(config)
+    }
+
+    /// Validate a configuration file without returning the normalized config
+    pub(crate) fn validate_str(s: &str) -> Result<()> {
+        Config::parse_str(s)?.validate()
+    }
+
+    pub(crate) fn validate(&mut self) -> Result<()> {
+        if let Some(server) = self.server.as_mut() {
             Config::validate_server_config(server)?;
         }
 
-        if let Some(client) = config.client.as_mut() {
+        if let Some(client) = self.client.as_mut() {
             Config::validate_client_config(client)?;
         }
 
-        if config.server.is_none() && config.client.is_none() {
+        if self.server.is_none() && self.client.is_none() {
             Err(anyhow!("Neither of `[server]` or `[client]` is defined"))
         } else {
-            Ok(config)
+            Ok(())
         }
     }
 
@@ -268,6 +311,18 @@ impl Config {
         }
 
         Config::validate_transport_config(&server.transport, true)?;
+
+        if let Some(web) = &server.web {
+            if web.bind_addr.is_empty() {
+                bail!("The `bind_addr` of the web management UI is not set");
+            }
+            if web.username.is_empty() {
+                bail!("The `username` of the web management UI is not set");
+            }
+            if web.password.is_empty() {
+                bail!("The `password` of the web management UI is not set");
+            }
+        }
 
         Ok(())
     }
@@ -380,6 +435,20 @@ mod tests {
         for p in paths {
             let s = fs::read_to_string(p)?;
             Config::from_str(&s)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn test_serialize_config() -> Result<()> {
+        // The web management UI rewrites the configuration file, so the
+        // serialized config must be parseable and equivalent to the original one
+        for p in get_all_example_config()? {
+            let s = fs::read_to_string(&p)?;
+            let config = Config::from_str(&s)?;
+            let serialized = toml::to_string_pretty(&config)?;
+            Config::validate_str(&serialized)?;
+            assert_eq!(config, Config::from_str(&serialized)?);
         }
         Ok(())
     }
