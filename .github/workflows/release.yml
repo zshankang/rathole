@@ -17,9 +17,9 @@ jobs:
   release:
     name: Cross build for ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
-    # The macOS runners are often unavailable because of capacity constraints,
-    # which shouldn't block the release of the other targets
-    continue-on-error: ${{ matrix.os == 'macos-latest' }}
+    # Keep the matrix small: GitHub pauses the workflows of a fork that consumes
+    # too much Actions time
+    continue-on-error: false
     strategy:
       fail-fast: false
       matrix:
@@ -38,27 +38,11 @@ jobs:
             exe: rathole
             cross: true
           - os: ubuntu-latest
-            target: arm-unknown-linux-musleabi
-            exe: rathole
-            cross: true
-          - os: ubuntu-latest
-            target: arm-unknown-linux-musleabihf
-            exe: rathole
-            cross: true
-          - os: ubuntu-latest
             target: armv7-unknown-linux-musleabihf
             exe: rathole
             cross: true
 
-          - os: macos-latest
-            target: x86_64-apple-darwin
-            exe: rathole
-            cross: false
           
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            exe: rathole
-            cross: false
 
           - os: windows-latest
             target: x86_64-pc-windows-msvc
@@ -74,16 +58,12 @@ jobs:
       - name: Install OpenSSL
         if: matrix.os == 'ubuntu-latest'
         run: sudo apt-get install pkg-config libssl-dev
-      - name: Install OpenSSL
-        if: matrix.os == 'macos-latest'
-        run: brew install openssl@3
-      
       # Native build
       - name: Install target
         if: matrix.cross == false
         run: rustup target add ${{ matrix.target }}
       - name: Run tests
-        if: matrix.cross == false && matrix.target != 'aarch64-apple-darwin'
+        if: matrix.cross == false
         run: cargo test --release --target ${{ matrix.target }} --verbose ${{ matrix.features }}
       - name: Build release
         if: matrix.cross == false 
@@ -131,16 +111,12 @@ jobs:
   gui:
     name: GUI build for ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
-    continue-on-error: ${{ matrix.os == 'macos-latest' }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
-            exe: rathole-gui
-          - os: macos-latest
-            target: aarch64-apple-darwin
             exe: rathole-gui
           - os: windows-latest
             target: x86_64-pc-windows-msvc
