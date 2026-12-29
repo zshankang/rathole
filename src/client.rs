@@ -384,6 +384,16 @@ async fn run_udp_forwarder(
     Ok(())
 }
 
+/// Whether the error chain contains a `ConnectionRefused` IO error
+fn is_connection_refused(err: &anyhow::Error) -> bool {
+    err.chain().any(|cause| {
+        cause
+            .downcast_ref::<io::Error>()
+            .map(|io| io.kind() == io::ErrorKind::ConnectionRefused)
+            .unwrap_or(false)
+    })
+}
+
 // Control channel, using T as the transport layer
 struct ControlChannel<T: Transport> {
     digest: ServiceDigest,              // SHA256 of the service name
@@ -521,6 +531,9 @@ impl ControlChannelHandle {
         tokio::spawn(
             async move {
                 let mut start = Instant::now();
+                // Only tell the user about a refused connection once, otherwise
+                // the hint would flood the log on every retry
+                let mut refused_hinted = false;
 
                 while let Err(err) = s
                     .run()
@@ -529,6 +542,16 @@ impl ControlChannelHandle {
                 {
                     if s.shutdown_rx.try_recv() != Err(oneshot::error::TryRecvError::Empty) {
                         break;
+                    }
+
+                    if !refused_hinted && is_connection_refused(&err) {
+                        refused_hinted = true;
+                        error!(
+                            "The server refused the connection. `client.remote_addr` must be the \
+                             address of `server.bind_addr` (the control port), not the port of a \
+                             service. Also check that the server is running and that the port is \
+                             not blocked by a firewall"
+                        );
                     }
 
                     if start.elapsed() > Duration::from_secs(3) {

@@ -26,6 +26,7 @@ rathole, like [frp](https://github.com/fatedier/frp) and [ngrok](https://github.
   - [Web Management UI](#web-management-ui)
   - [Client GUI](#client-gui)
   - [Run as a system service](#run-as-a-system-service)
+  - [Troubleshooting](#troubleshooting)
   - [Benchmark](#benchmark)
   - [Planning](#planning)
 
@@ -267,7 +268,41 @@ What is installed:
 
 - Linux: a systemd unit in `/etc/systemd/system/<name>.service`, enabled with `systemctl enable --now`
 - macOS: a launchd daemon in `/Library/LaunchDaemons/io.rathole.<name>.plist`, loaded with `launchctl`
-- Windows: a Windows service with the automatic start type. Its logs are written to `%ProgramData%athole\<name>.log`
+- Windows: a Windows service with the automatic start type. Its logs are written to `%ProgramData%
+athole\<name>.log`
+
+## Troubleshooting
+
+### The client keeps reporting `Failed to connect` / `Connection refused`
+
+`client.remote_addr` must be the address of the **control port of the server**, that is `server.bind_addr`. It must not be the `bind_addr` of a service:
+
+```toml
+[server]
+bind_addr = "0.0.0.0:2333" # <- the client connects here
+
+[server.services.my_nas_ssh]
+bind_addr = "0.0.0.0:5202" # <- exposed to the visitors, not used by the client
+```
+
+A service port is only bound after the client's control channel is established, so connecting to it directly is refused. The client logs a hint when this happens.
+
+If the address is correct, check that:
+
+- The server is running. Its log contains `Listening at 0.0.0.0:<port>` for the control port.
+- The control port is reachable from the client, e.g. `telnet <server> <port>` or `nc -vz <server> <port>`. Open it in the firewall or in the security group of the cloud provider.
+- The server is not bound to `127.0.0.1` if the client is remote.
+- `client.transport` matches the transport of the server (both `tcp`, both `tls`, ...).
+
+### `Authentication failed: <service>`
+
+The `token` of the service is different on the two sides, or the service name does not match exactly. Remember that `server.default_token` and `client.default_token` are only used when the service does not define its own token.
+
+### The service is online but the forwarded port does not work
+
+- Check `client.services.<name>.local_addr`: it must be reachable **from the machine that runs the client**.
+- Check `server.services.<name>.bind_addr`: it is the port that the visitors connect to on the server.
+- The service names and types must be identical on both sides.
 
 ## Benchmark
 

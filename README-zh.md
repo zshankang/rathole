@@ -25,6 +25,7 @@ rathole，类似于 [frp](https://github.com/fatedier/frp) 和 [ngrok](https://g
   - [Web 管理界面](#web-管理界面)
   - [客户端 GUI](#客户端-gui)
   - [安装为系统服务](#安装为系统服务)
+  - [常见问题排查](#常见问题排查)
   - [Benchmark](#benchmark)
   - [Development Status](#development-status)
 
@@ -267,7 +268,41 @@ Windows 上请以管理员身份运行同样的命令。卸载方式：
 
 - Linux：`/etc/systemd/system/<name>.service`，并通过 `systemctl enable --now` 启用
 - macOS：`/Library/LaunchDaemons/io.rathole.<name>.plist`，通过 `launchctl` 加载
-- Windows：自动启动类型的 Windows 服务，日志写入 `%ProgramData%athole\<name>.log`
+- Windows：自动启动类型的 Windows 服务，日志写入 `%ProgramData%
+athole\<name>.log`
+
+## 常见问题排查
+
+### 客户端一直报 `Failed to connect` / `Connection refused`
+
+`client.remote_addr` 必须填写**服务端控制端口的地址**，也就是 `server.bind_addr`，不能填某个服务的 `bind_addr`：
+
+```toml
+[server]
+bind_addr = "0.0.0.0:2333" # <- 客户端连这里
+
+[server.services.my_nas_ssh]
+bind_addr = "0.0.0.0:5202" # <- 给访问者用的端口，客户端不连这里
+```
+
+服务的监听端口是在客户端的控制通道建立之后才创建的，所以直接连它会得到 `Connection refused`（Windows 上是 `os error 10061`）。出现这种情况时客户端会在日志里打印提示。
+
+如果地址没填错，请依次检查：
+
+- 服务端是否在运行，日志里是否有控制端口的 `Listening at 0.0.0.0:<port>`
+- 控制端口从客户端是否可达，例如 `telnet <服务器> <端口>` 或 `nc -vz <服务器> <端口>`；云服务器的安全组 / 防火墙需要放行
+- 客户端在远程时，服务端不能只监听 `127.0.0.1`
+- 两端的 `transport` 是否一致（同为 `tcp`、同为 `tls` 等）
+
+### `Authentication failed: <service>`
+
+两端该服务的 `token` 不一致，或服务名不完全相同。注意 `server.default_token` / `client.default_token` 只在服务自己没有配置 token 时生效。
+
+### 服务显示在线，但转发端口不通
+
+- 检查 `client.services.<name>.local_addr`：必须是**运行客户端的那台机器**能访问到的地址
+- 检查 `server.services.<name>.bind_addr`：这是访问者在服务端连接的端口
+- 两端的服务名与类型必须一致
 
 ## Benchmark
 

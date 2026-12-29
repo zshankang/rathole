@@ -91,6 +91,15 @@ pub async fn run_server(
     Ok(())
 }
 
+/// Whether two `host:port` strings use the same port
+fn same_port(a: &str, b: &str) -> bool {
+    let port = |s: &str| s.rsplit_once(':').and_then(|(_, p)| p.parse::<u16>().ok());
+    match (port(a), port(b)) {
+        (Some(a), Some(b)) => a == b,
+        _ => false,
+    }
+}
+
 // A hash map of ControlChannelHandles, indexed by ServiceDigest or Nonce
 // See also MultiMap
 type ControlChannelMap<T> = MultiMap<ServiceDigest, Nonce, ControlChannelHandle<T>>;
@@ -153,6 +162,16 @@ impl<T: 'static + Transport> Server<T> {
             .await
             .with_context(|| "Failed to listen at `server.bind_addr`")?;
         info!("Listening at {}", self.config.bind_addr);
+
+        // The control channel and a service can't share the same port
+        for service in self.config.services.values() {
+            if same_port(&service.bind_addr, &self.config.bind_addr) {
+                warn!(
+                    "The service `{}` binds to `{}`, which is the same port as `server.bind_addr`. The client must connect to `server.bind_addr`, and the service needs its own port",
+                    service.name, service.bind_addr
+                );
+            }
+        }
 
         // Spawn the web management UI if it's configured
         #[cfg(feature = "web")]
