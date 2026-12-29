@@ -384,6 +384,12 @@ async fn run_udp_forwarder(
     Ok(())
 }
 
+/// Whether the peer answered with something that is not a rathole hello
+fn is_not_rathole_hello(err: &anyhow::Error) -> bool {
+    err.chain()
+        .any(|cause| cause.to_string().contains("deserialize hello"))
+}
+
 /// Whether the error chain contains a `ConnectionRefused` IO error
 fn is_connection_refused(err: &anyhow::Error) -> bool {
     err.chain().any(|cause| {
@@ -534,6 +540,7 @@ impl ControlChannelHandle {
                 // Only tell the user about a refused connection once, otherwise
                 // the hint would flood the log on every retry
                 let mut refused_hinted = false;
+                let mut handshake_hinted = false;
 
                 while let Err(err) = s
                     .run()
@@ -551,6 +558,16 @@ impl ControlChannelHandle {
                              address of `server.bind_addr` (the control port), not the port of a \
                              service. Also check that the server is running and that the port is \
                              not blocked by a firewall"
+                        );
+                    }
+
+                    if !handshake_hinted && is_not_rathole_hello(&err) {
+                        handshake_hinted = true;
+                        error!(
+                            "The peer replied with something that is not a rathole handshake \
+                             (an HTTP server, for example). Check that `client.remote_addr` is the \
+                             control port (`server.bind_addr`), not the port of the web management \
+                             UI or of a service"
                         );
                     }
 

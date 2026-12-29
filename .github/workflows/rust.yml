@@ -34,7 +34,8 @@ jobs:
       - name: Clippy
         run: cargo clippy -- -D warnings
       - name: Setup cargo-hack
-        run: cargo install cargo-hack
+        # Pinned, since the newer versions require a newer toolchain
+        run: cargo install --version 0.6.37 --locked cargo-hack
       - name: Check all features
         run: >
           cargo hack check --feature-powerset --no-dev-deps
