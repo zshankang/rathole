@@ -21,9 +21,17 @@ use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::Layer;
 
 const MAX_LOG_LINES: usize = 2000;
+
+const ACCENT: egui::Color32 = egui::Color32::from_rgb(79, 156, 249);
 const GREEN: egui::Color32 = egui::Color32::from_rgb(62, 207, 142);
 const RED: egui::Color32 = egui::Color32::from_rgb(242, 85, 90);
-const GRAY: egui::Color32 = egui::Color32::from_rgb(139, 147, 167);
+const AMBER: egui::Color32 = egui::Color32::from_rgb(245, 165, 36);
+const MUTED: egui::Color32 = egui::Color32::from_rgb(139, 147, 167);
+const TEXT: egui::Color32 = egui::Color32::from_rgb(230, 233, 239);
+const BACKGROUND: egui::Color32 = egui::Color32::from_rgb(15, 17, 21);
+const PANEL_BG: egui::Color32 = egui::Color32::from_rgb(23, 26, 33);
+const CARD_BG: egui::Color32 = egui::Color32::from_rgb(29, 33, 42);
+const BORDER: egui::Color32 = egui::Color32::from_rgb(38, 43, 54);
 
 /// The entry point of `rathole-gui`
 pub fn run() -> Result<()> {
@@ -36,8 +44,8 @@ pub fn run() -> Result<()> {
     init_logging(log_tx);
 
     let options = eframe::NativeOptions {
-        initial_window_size: Some(egui::vec2(1024.0, 780.0)),
-        min_window_size: Some(egui::vec2(760.0, 540.0)),
+        initial_window_size: Some(egui::vec2(840.0, 600.0)),
+        min_window_size: Some(egui::vec2(560.0, 400.0)),
         ..Default::default()
     };
 
@@ -137,8 +145,11 @@ pub struct GuiApp {
     logs: mpsc::UnboundedReceiver<String>,
     log_lines: Vec<String>,
     log_filter: String,
+    log_auto_scroll: bool,
     status: Status,
     tab: Tab,
+    // The index of the service that is about to be removed
+    pending_remove: Option<usize>,
 }
 
 impl GuiApp {
@@ -147,7 +158,7 @@ impl GuiApp {
         config_path: PathBuf,
         logs: mpsc::UnboundedReceiver<String>,
     ) -> GuiApp {
-        cc.egui_ctx.set_visuals(egui::Visuals::dark());
+        configure_style(&cc.egui_ctx);
         GuiApp::new_inner(config_path, logs)
     }
 
@@ -166,11 +177,13 @@ impl GuiApp {
             logs,
             log_lines: Vec::new(),
             log_filter: String::new(),
+            log_auto_scroll: true,
             status: Status {
                 message: String::new(),
                 error: false,
             },
             tab: Tab::Client,
+            pending_remove: None,
         };
 
         app.load_config();
@@ -310,391 +323,511 @@ impl GuiApp {
     }
 
     fn top_bar(&mut self, ctx: &egui::Context) {
-        egui::TopBottomPanel::top("top").show(ctx, |ui| {
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.heading("rathole");
-                ui.label(egui::RichText::new("client GUI").color(GRAY));
-                ui.separator();
+        egui::TopBottomPanel::top("top")
+            .frame(
+                egui::Frame::none()
+                    .fill(PANEL_BG)
+                    .inner_margin(egui::Margin::symmetric(12.0, 7.0)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("rathole").size(15.0).strong());
+                    ui.label(egui::RichText::new("client").size(11.5).color(MUTED));
+                    ui.add_space(4.0);
+                    self.status_pill(ui);
 
-                if self.runner.is_some() {
-                    ui.colored_label(GREEN, "● running");
-                } else {
-                    ui.colored_label(GRAY, "● stopped");
-                }
-
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if self.runner.is_some() {
-                        if ui.button("Stop").clicked() {
-                            self.stop_client();
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if self.runner.is_some() {
+                            if primary(ui, "Stop").clicked() {
+                                self.stop_client();
+                            }
+                            if secondary(ui, "Restart")
+                                .on_hover_text("Restart the client with the current form")
+                                .clicked()
+                            {
+                                self.restart_client();
+                            }
+                        } else if primary(ui, "Start")
+                            .on_hover_text("Start the client (Ctrl+Enter)")
+                            .clicked()
+                        {
+                            self.start_client();
                         }
-                    } else if ui.button("Start").clicked() {
-                        self.start_client();
-                    }
 
-                    if ui.button("Save").clicked() {
-                        self.save_config();
-                    }
+                        if secondary(ui, "Save")
+                            .on_hover_text("Write the configuration file (Ctrl+S)")
+                            .clicked()
+                        {
+                            self.save_config();
+                        }
 
-                    if ui.button("Reload").clicked() {
-                        self.load_config();
-                    }
+                        if secondary(ui, "Reload")
+                            .on_hover_text("Reload the configuration file (Ctrl+R)")
+                            .clicked()
+                        {
+                            self.load_config();
+                        }
+                    });
+                });
+
+                ui.add_space(3.0);
+                ui.horizontal(|ui| {
+                    ui.label(field_label("Config"));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.config_path)
+                            .desired_width(300.0)
+                            .font(egui::TextStyle::Monospace)
+                            .hint_text("client.toml"),
+                    );
                 });
             });
+    }
 
-            ui.horizontal(|ui| {
-                ui.label("Config");
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.config_path)
-                        .desired_width(360.0)
-                        .hint_text("client.toml"),
-                );
-                ui.label(
-                    egui::RichText::new(&self.status.message).color(if self.status.error {
-                        RED
-                    } else {
-                        GRAY
-                    }),
-                );
+    fn status_pill(&self, ui: &mut egui::Ui) {
+        let (color, text) = if self.runner.is_some() {
+            (GREEN, "running")
+        } else {
+            (MUTED, "stopped")
+        };
+
+        egui::Frame::none()
+            .fill(color.gamma_multiply(0.14))
+            .rounding(egui::Rounding::same(999.0))
+            .inner_margin(egui::Margin::symmetric(8.0, 2.0))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("●").size(8.0).color(color));
+                    ui.label(egui::RichText::new(text).size(11.0).color(color));
+                });
             });
-            ui.add_space(4.0);
-        });
     }
 
     fn tabs(&mut self, ctx: &egui::Context) {
-        egui::TopBottomPanel::top("tabs").show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut self.tab, Tab::Client, "Client");
-                ui.selectable_value(&mut self.tab, Tab::Services, "Services");
-                ui.selectable_value(&mut self.tab, Tab::Transport, "Transport");
-                ui.selectable_value(&mut self.tab, Tab::Logs, "Logs");
+        egui::TopBottomPanel::top("tabs")
+            .frame(
+                egui::Frame::none()
+                    .fill(PANEL_BG)
+                    .inner_margin(egui::Margin::symmetric(8.0, 0.0)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.add_space(4.0);
+                    for (tab, label) in [
+                        (Tab::Client, "Client"),
+                        (Tab::Services, "Services"),
+                        (Tab::Transport, "Transport"),
+                        (Tab::Logs, "Logs"),
+                    ] {
+                        let selected = self.tab == tab;
+                        let text = egui::RichText::new(label)
+                            .size(12.0)
+                            .color(if selected { ACCENT } else { MUTED });
+
+                        if ui.add(egui::SelectableLabel::new(selected, text)).clicked() {
+                            self.tab = tab;
+                        }
+                    }
+                });
             });
-        });
+    }
+
+    fn status_bar(&mut self, ctx: &egui::Context) {
+        egui::TopBottomPanel::bottom("status")
+            .frame(
+                egui::Frame::none()
+                    .fill(PANEL_BG)
+                    .inner_margin(egui::Margin::symmetric(12.0, 5.0)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    let color = if self.status.error { RED } else { MUTED };
+                    ui.label(egui::RichText::new(&self.status.message).size(11.5).color(color));
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(
+                            egui::RichText::new(concat!("v", env!("CARGO_PKG_VERSION")))
+                                .size(11.0)
+                                .color(MUTED),
+                        );
+                    });
+                });
+            });
     }
 
     fn client_tab(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Client");
-        ui.label(egui::RichText::new("The server the client connects to").color(GRAY));
-        ui.add_space(8.0);
-
-        egui::Grid::new("client-grid")
-            .num_columns(2)
-            .spacing([16.0, 10.0])
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
             .show(ui, |ui| {
-                ui.label("Remote address");
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.form.remote_addr)
-                        .desired_width(320.0)
-                        .hint_text("example.com:2333"),
-                );
-                ui.end_row();
+                section(ui, "CONNECTION", |ui| {
+                    egui::Grid::new("client-connection")
+                        .num_columns(2)
+                        .spacing([12.0, 7.0])
+                        .show(ui, |ui| {
+                            ui.label(field_label("Remote address"));
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.form.remote_addr)
+                                    .desired_width(260.0)
+                                    .hint_text("example.com:2333"),
+                            );
+                            ui.end_row();
 
-                ui.label("Default token");
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.form.default_token)
-                        .desired_width(320.0)
-                        .password(true),
-                );
-                ui.end_row();
+                            ui.label(field_label("Default token"));
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.form.default_token)
+                                    .desired_width(260.0)
+                                    .password(true),
+                            );
+                            ui.end_row();
+                        });
+                });
 
-                ui.label("Heartbeat timeout (s)");
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.form.heartbeat_timeout)
-                        .desired_width(320.0)
-                        .hint_text("40"),
-                );
-                ui.end_row();
+                ui.add_space(8.0);
 
-                ui.label("Retry interval (s)");
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.form.retry_interval)
-                        .desired_width(320.0)
-                        .hint_text("1"),
-                );
-                ui.end_row();
+                section(ui, "BEHAVIOUR", |ui| {
+                    egui::Grid::new("client-behaviour")
+                        .num_columns(2)
+                        .spacing([12.0, 7.0])
+                        .show(ui, |ui| {
+                            ui.label(field_label("Heartbeat timeout (s)"));
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.form.heartbeat_timeout)
+                                    .desired_width(90.0)
+                                    .hint_text("40"),
+                            );
+                            ui.end_row();
 
-                ui.label("Prefer IPv6");
-                option_bool(ui, "prefer-ipv6", &mut self.form.prefer_ipv6);
-                ui.end_row();
+                            ui.label(field_label("Retry interval (s)"));
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.form.retry_interval)
+                                    .desired_width(90.0)
+                                    .hint_text("1"),
+                            );
+                            ui.end_row();
+
+                            ui.label(field_label("Prefer IPv6"));
+                            option_bool(ui, "prefer-ipv6", &mut self.form.prefer_ipv6);
+                            ui.end_row();
+                        });
+                });
+
+                ui.add_space(8.0);
+                ui.label(
+                    egui::RichText::new(
+                        "The changes are applied when the client is restarted. Press Save to write the configuration file.",
+                    )
+                    .size(11.0)
+                    .color(MUTED),
+                );
             });
-
-        ui.add_space(16.0);
-        ui.separator();
-        ui.add_space(8.0);
-        ui.label(
-            egui::RichText::new(
-                "Changes are applied when the client is (re)started. Use Save to write the configuration file.",
-            )
-            .color(GRAY),
-        );
-
-        if self.runner.is_some() {
-            ui.add_space(8.0);
-            if ui.button("Restart with the current form").clicked() {
-                self.stop_client();
-                self.start_client();
-            }
-        }
     }
 
     fn services_tab(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.heading("Services");
-            if ui.button("Add service").clicked() {
-                self.form.services.push(ServiceForm::default());
-            }
+            ui.label(egui::RichText::new("Services").size(14.0).strong());
+            ui.label(
+                egui::RichText::new(self.form.services.len().to_string())
+                    .size(11.0)
+                    .color(MUTED),
+            );
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if primary(ui, "+ Add service").clicked() {
+                    self.form.services.push(ServiceForm::default());
+                }
+            });
         });
         ui.label(
-            egui::RichText::new(
-                "The name must be identical to the one in the server configuration",
-            )
-            .color(GRAY),
+            egui::RichText::new("The name must be identical to the one in the server configuration")
+                .size(11.0)
+                .color(MUTED),
         );
         ui.add_space(8.0);
 
+        if self.form.services.is_empty() {
+            ui.add_space(24.0);
+            ui.vertical_centered(|ui| {
+                ui.label(egui::RichText::new("No services yet").size(12.5).color(MUTED));
+                ui.label(
+                    egui::RichText::new("Click \"+ Add service\" to forward a local port")
+                        .size(11.0)
+                        .color(MUTED),
+                );
+            });
+            return;
+        }
+
         let mut remove = None;
+
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 for (i, service) in self.form.services.iter_mut().enumerate() {
-                    egui::Frame::group(ui.style())
-                        .inner_margin(egui::Margin::same(10.0))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label("Name");
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut service.name)
-                                        .desired_width(200.0)
-                                        .hint_text("my_nas_ssh"),
-                                );
+                    card(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut service.name)
+                                    .desired_width(160.0)
+                                    .hint_text("name"),
+                            );
 
-                                egui::ComboBox::from_id_source(format!("service-type-{}", i))
-                                    .selected_text(match service.service_type {
-                                        ServiceType::Tcp => "tcp",
-                                        ServiceType::Udp => "udp",
-                                    })
-                                    .show_ui(ui, |ui| {
-                                        ui.selectable_value(
-                                            &mut service.service_type,
-                                            ServiceType::Tcp,
-                                            "tcp",
-                                        );
-                                        ui.selectable_value(
-                                            &mut service.service_type,
-                                            ServiceType::Udp,
-                                            "udp",
-                                        );
-                                    });
-
-                                if ui.button("Remove").clicked() {
-                                    remove = Some(i);
-                                }
-                            });
-
-                            egui::Grid::new(format!("service-grid-{}", i))
-                                .num_columns(2)
-                                .spacing([16.0, 8.0])
-                                .show(ui, |ui| {
-                                    ui.label("Local address");
-                                    ui.add(
-                                        egui::TextEdit::singleline(&mut service.local_addr)
-                                            .desired_width(240.0)
-                                            .hint_text("127.0.0.1:22"),
+                            egui::ComboBox::from_id_source(format!("service-type-{}", i))
+                                .selected_text(match service.service_type {
+                                    ServiceType::Tcp => "tcp",
+                                    ServiceType::Udp => "udp",
+                                })
+                                .show_ui(ui, |ui| {
+                                    ui.selectable_value(
+                                        &mut service.service_type,
+                                        ServiceType::Tcp,
+                                        "tcp",
                                     );
-                                    ui.end_row();
-
-                                    ui.label("Token");
-                                    ui.add(
-                                        egui::TextEdit::singleline(&mut service.token)
-                                            .desired_width(240.0)
-                                            .password(true)
-                                            .hint_text("inherit `default_token` if empty"),
+                                    ui.selectable_value(
+                                        &mut service.service_type,
+                                        ServiceType::Udp,
+                                        "udp",
                                     );
-                                    ui.end_row();
-
-                                    ui.label("Retry interval (s)");
-                                    ui.add(
-                                        egui::TextEdit::singleline(&mut service.retry_interval)
-                                            .desired_width(240.0)
-                                            .hint_text("inherit the global config"),
-                                    );
-                                    ui.end_row();
-
-                                    ui.label("TCP nodelay");
-                                    option_bool(
-                                        ui,
-                                        &format!("nodelay-{}", i),
-                                        &mut service.nodelay,
-                                    );
-                                    ui.end_row();
-
-                                    ui.label("Prefer IPv6");
-                                    ui.checkbox(&mut service.prefer_ipv6, "");
-                                    ui.end_row();
                                 });
+
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if danger(ui, "Remove").clicked() {
+                                        remove = Some(i);
+                                    }
+                                },
+                            );
                         });
+
+                        ui.add_space(4.0);
+
+                        egui::Grid::new(format!("service-grid-{}", i))
+                            .num_columns(2)
+                            .spacing([12.0, 6.0])
+                            .show(ui, |ui| {
+                                ui.label(field_label("Local address"));
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut service.local_addr)
+                                        .desired_width(200.0)
+                                        .hint_text("127.0.0.1:22"),
+                                );
+                                ui.end_row();
+
+                                ui.label(field_label("Token"));
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut service.token)
+                                        .desired_width(200.0)
+                                        .password(true)
+                                        .hint_text("inherits the default token if empty"),
+                                );
+                                ui.end_row();
+
+                                ui.label(field_label("Retry interval (s)"));
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut service.retry_interval)
+                                        .desired_width(90.0)
+                                        .hint_text("inherit"),
+                                );
+                                ui.end_row();
+
+                                ui.label(field_label("TCP nodelay"));
+                                option_bool(ui, &format!("nodelay-{}", i), &mut service.nodelay);
+                                ui.end_row();
+
+                                ui.label(field_label("Prefer IPv6"));
+                                ui.checkbox(&mut service.prefer_ipv6, "");
+                                ui.end_row();
+                            });
+                    });
                     ui.add_space(6.0);
                 }
             });
 
         if let Some(i) = remove {
-            self.form.services.remove(i);
+            self.pending_remove = Some(i);
         }
     }
 
     fn transport_tab(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Transport");
-        ui.label(
-            egui::RichText::new("Encryption and the underlying transport of the control channel")
-                .color(GRAY),
-        );
-        ui.add_space(8.0);
-
-        let t = &mut self.form.transport;
-
-        ui.horizontal(|ui| {
-            ui.label("Type");
-            egui::ComboBox::from_id_source("transport-type")
-                .selected_text(transport_type_str(t.transport_type))
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut t.transport_type, TransportType::Tcp, "tcp");
-                    ui.selectable_value(&mut t.transport_type, TransportType::Tls, "tls");
-                    ui.selectable_value(&mut t.transport_type, TransportType::Noise, "noise");
-                    ui.selectable_value(
-                        &mut t.transport_type,
-                        TransportType::Websocket,
-                        "websocket",
-                    );
-                });
-        });
-
-        ui.add_space(10.0);
-
-        egui::CollapsingHeader::new("TCP")
-            .default_open(true)
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
             .show(ui, |ui| {
-                egui::Grid::new("tcp-grid")
-                    .num_columns(2)
-                    .spacing([16.0, 8.0])
-                    .show(ui, |ui| {
-                        ui.label("TCP nodelay");
-                        ui.checkbox(&mut t.tcp_nodelay, "");
-                        ui.end_row();
+                let t = &mut self.form.transport;
 
-                        ui.label("Keepalive (s)");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut t.tcp_keepalive_secs)
-                                .desired_width(200.0),
-                        );
-                        ui.end_row();
-
-                        ui.label("Keepalive interval (s)");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut t.tcp_keepalive_interval)
-                                .desired_width(200.0),
-                        );
-                        ui.end_row();
-
-                        ui.label("Proxy");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut t.tcp_proxy)
-                                .desired_width(320.0)
-                                .hint_text("socks5://user:passwd@127.0.0.1:1080"),
-                        );
-                        ui.end_row();
+                section(ui, "TRANSPORT", |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(field_label("Type"));
+                        egui::ComboBox::from_id_source("transport-type")
+                            .selected_text(transport_type_str(t.transport_type))
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(
+                                    &mut t.transport_type,
+                                    TransportType::Tcp,
+                                    "tcp",
+                                );
+                                ui.selectable_value(
+                                    &mut t.transport_type,
+                                    TransportType::Tls,
+                                    "tls",
+                                );
+                                ui.selectable_value(
+                                    &mut t.transport_type,
+                                    TransportType::Noise,
+                                    "noise",
+                                );
+                                ui.selectable_value(
+                                    &mut t.transport_type,
+                                    TransportType::Websocket,
+                                    "websocket",
+                                );
+                            });
                     });
+                });
+
+                ui.add_space(8.0);
+
+                section(ui, "TCP", |ui| {
+                    egui::Grid::new("tcp-grid")
+                        .num_columns(2)
+                        .spacing([12.0, 6.0])
+                        .show(ui, |ui| {
+                            ui.label(field_label("TCP nodelay"));
+                            ui.checkbox(&mut t.tcp_nodelay, "");
+                            ui.end_row();
+
+                            ui.label(field_label("Keepalive (s)"));
+                            ui.add(
+                                egui::TextEdit::singleline(&mut t.tcp_keepalive_secs)
+                                    .desired_width(90.0),
+                            );
+                            ui.end_row();
+
+                            ui.label(field_label("Keepalive interval (s)"));
+                            ui.add(
+                                egui::TextEdit::singleline(&mut t.tcp_keepalive_interval)
+                                    .desired_width(90.0),
+                            );
+                            ui.end_row();
+
+                            ui.label(field_label("Proxy"));
+                            ui.add(
+                                egui::TextEdit::singleline(&mut t.tcp_proxy)
+                                    .desired_width(300.0)
+                                    .hint_text("socks5://user:passwd@127.0.0.1:1080"),
+                            );
+                            ui.end_row();
+                        });
+                });
+
+                match t.transport_type {
+                    TransportType::Tls => {
+                        ui.add_space(8.0);
+                        section(ui, "TLS", |ui| {
+                            egui::Grid::new("tls-grid")
+                                .num_columns(2)
+                                .spacing([12.0, 6.0])
+                                .show(ui, |ui| {
+                                    ui.label(field_label("Trusted root"));
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut t.tls_trusted_root)
+                                            .desired_width(300.0)
+                                            .hint_text("ca.pem"),
+                                    );
+                                    ui.end_row();
+
+                                    ui.label(field_label("Hostname"));
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut t.tls_hostname)
+                                            .desired_width(300.0)
+                                            .hint_text("falls back to `remote_addr`"),
+                                    );
+                                    ui.end_row();
+                                });
+                        });
+                    }
+                    TransportType::Noise => {
+                        ui.add_space(8.0);
+                        section(ui, "NOISE", |ui| {
+                            egui::Grid::new("noise-grid")
+                                .num_columns(2)
+                                .spacing([12.0, 6.0])
+                                .show(ui, |ui| {
+                                    ui.label(field_label("Pattern"));
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut t.noise_pattern)
+                                            .desired_width(300.0),
+                                    );
+                                    ui.end_row();
+
+                                    ui.label(field_label("Local private key"));
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut t.noise_local_private_key)
+                                            .desired_width(300.0)
+                                            .password(true),
+                                    );
+                                    ui.end_row();
+
+                                    ui.label(field_label("Remote public key"));
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut t.noise_remote_public_key)
+                                            .desired_width(300.0),
+                                    );
+                                    ui.end_row();
+                                });
+                        });
+                    }
+                    TransportType::Websocket => {
+                        ui.add_space(8.0);
+                        section(ui, "WEBSOCKET", |ui| {
+                            ui.checkbox(&mut t.websocket_tls, "Use the TLS settings above");
+                        });
+                    }
+                    TransportType::Tcp => {}
+                }
             });
-
-        match t.transport_type {
-            TransportType::Tls => {
-                egui::CollapsingHeader::new("TLS")
-                    .default_open(true)
-                    .show(ui, |ui| {
-                        egui::Grid::new("tls-grid")
-                            .num_columns(2)
-                            .spacing([16.0, 8.0])
-                            .show(ui, |ui| {
-                                ui.label("Trusted root");
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut t.tls_trusted_root)
-                                        .desired_width(320.0)
-                                        .hint_text("ca.pem"),
-                                );
-                                ui.end_row();
-
-                                ui.label("Hostname");
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut t.tls_hostname)
-                                        .desired_width(320.0)
-                                        .hint_text("fallback to `remote_addr`"),
-                                );
-                                ui.end_row();
-                            });
-                    });
-            }
-            TransportType::Noise => {
-                egui::CollapsingHeader::new("Noise")
-                    .default_open(true)
-                    .show(ui, |ui| {
-                        egui::Grid::new("noise-grid")
-                            .num_columns(2)
-                            .spacing([16.0, 8.0])
-                            .show(ui, |ui| {
-                                ui.label("Pattern");
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut t.noise_pattern)
-                                        .desired_width(320.0),
-                                );
-                                ui.end_row();
-
-                                ui.label("Local private key");
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut t.noise_local_private_key)
-                                        .desired_width(320.0)
-                                        .password(true),
-                                );
-                                ui.end_row();
-
-                                ui.label("Remote public key");
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut t.noise_remote_public_key)
-                                        .desired_width(320.0),
-                                );
-                                ui.end_row();
-                            });
-                    });
-            }
-            TransportType::Websocket => {
-                egui::CollapsingHeader::new("WebSocket")
-                    .default_open(true)
-                    .show(ui, |ui| {
-                        ui.checkbox(&mut t.websocket_tls, "Use TLS (settings above)");
-                    });
-            }
-            TransportType::Tcp => {}
-        }
     }
 
     fn logs_tab(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.heading("Logs");
-            if ui.button("Clear").clicked() {
-                self.log_lines.clear();
-            }
-            ui.label("Filter");
-            ui.add(
-                egui::TextEdit::singleline(&mut self.log_filter)
-                    .desired_width(220.0)
-                    .hint_text("substring"),
+            ui.label(egui::RichText::new("Logs").size(14.0).strong());
+            ui.label(
+                egui::RichText::new(format!("{} lines", self.log_lines.len()))
+                    .size(11.0)
+                    .color(MUTED),
             );
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if secondary(ui, "Clear").clicked() {
+                    self.log_lines.clear();
+                }
+                ui.checkbox(
+                    &mut self.log_auto_scroll,
+                    egui::RichText::new("Auto scroll").size(11.5),
+                );
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.log_filter)
+                        .desired_width(140.0)
+                        .hint_text("filter"),
+                );
+            });
         });
         ui.add_space(6.0);
 
         let filter = self.log_filter.to_lowercase();
+
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
-            .stick_to_bottom(true)
+            .stick_to_bottom(self.log_auto_scroll)
             .show(ui, |ui| {
+                if self.log_lines.is_empty() {
+                    ui.add_space(12.0);
+                    ui.label(
+                        egui::RichText::new("No logs yet. Start the client to see them here.")
+                            .size(11.5)
+                            .color(MUTED),
+                    );
+                    return;
+                }
+
                 for line in &self.log_lines {
                     if !filter.is_empty() && !line.to_lowercase().contains(&filter) {
                         continue;
@@ -703,19 +836,89 @@ impl GuiApp {
                     let color = if line.starts_with("ERROR") {
                         RED
                     } else if line.starts_with("WARN") {
-                        egui::Color32::from_rgb(245, 165, 36)
+                        AMBER
+                    } else if line.starts_with("DEBUG") || line.starts_with("TRACE") {
+                        MUTED
                     } else {
-                        GRAY
+                        TEXT
                     };
 
                     ui.add(
                         egui::Label::new(
-                            egui::RichText::new(line.as_str()).monospace().color(color),
+                            egui::RichText::new(line.as_str())
+                                .monospace()
+                                .size(11.0)
+                                .color(color),
                         )
                         .wrap(true),
                     );
                 }
             });
+    }
+
+    fn confirm_remove(&mut self, ctx: &egui::Context) {
+        let Some(index) = self.pending_remove else {
+            return;
+        };
+
+        let name = self
+            .form
+            .services
+            .get(index)
+            .map(|s| s.name.clone())
+            .unwrap_or_default();
+
+        let mut open = true;
+        let mut remove = false;
+        let mut cancel = false;
+
+        egui::Window::new("Remove service")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.label(format!("Remove the service \"{}\"?", name));
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if danger(ui, "Remove").clicked() {
+                        remove = true;
+                    }
+                    if secondary(ui, "Cancel").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+
+        if remove {
+            if index < self.form.services.len() {
+                self.form.services.remove(index);
+            }
+            self.pending_remove = None;
+        } else if cancel || !open {
+            self.pending_remove = None;
+        }
+    }
+
+    fn restart_client(&mut self) {
+        self.stop_client();
+        self.start_client();
+    }
+
+    fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S)) {
+            self.save_config();
+        }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::R)) {
+            self.load_config();
+        }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter)) {
+            if self.runner.is_some() {
+                self.stop_client();
+            } else {
+                self.start_client();
+            }
+        }
     }
 }
 
@@ -725,16 +928,26 @@ impl eframe::App for GuiApp {
 
         self.poll_logs();
         self.poll_runner();
+        self.handle_shortcuts(ctx);
 
         self.top_bar(ctx);
         self.tabs(ctx);
+        self.status_bar(ctx);
 
-        egui::CentralPanel::default().show(ctx, |ui| match self.tab {
-            Tab::Client => self.client_tab(ui),
-            Tab::Services => self.services_tab(ui),
-            Tab::Transport => self.transport_tab(ui),
-            Tab::Logs => self.logs_tab(ui),
-        });
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::none()
+                    .fill(BACKGROUND)
+                    .inner_margin(egui::Margin::same(12.0)),
+            )
+            .show(ctx, |ui| match self.tab {
+                Tab::Client => self.client_tab(ui),
+                Tab::Services => self.services_tab(ui),
+                Tab::Transport => self.transport_tab(ui),
+                Tab::Logs => self.logs_tab(ui),
+            });
+
+        self.confirm_remove(ctx);
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
@@ -742,6 +955,122 @@ impl eframe::App for GuiApp {
             let _ = runner.shutdown_tx.send(true);
         }
     }
+}
+
+/// A compact button with the accent color
+fn primary(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    ui.add(
+        egui::Button::new(
+            egui::RichText::new(text)
+                .color(egui::Color32::WHITE)
+                .size(12.5)
+                .strong(),
+        )
+        .fill(ACCENT)
+        .rounding(egui::Rounding::same(6.0)),
+    )
+}
+
+fn secondary(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    ui.add(
+        egui::Button::new(egui::RichText::new(text).color(TEXT).size(12.0))
+            .fill(CARD_BG)
+            .rounding(egui::Rounding::same(6.0)),
+    )
+}
+
+fn danger(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    ui.add(
+        egui::Button::new(egui::RichText::new(text).color(RED).size(11.5))
+            .fill(CARD_BG)
+            .rounding(egui::Rounding::same(6.0)),
+    )
+}
+
+fn field_label(text: &str) -> egui::RichText {
+    egui::RichText::new(text).size(11.5).color(MUTED)
+}
+
+/// A titled card that spans the available width
+fn section<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    egui::Frame::none()
+        .fill(PANEL_BG)
+        .rounding(egui::Rounding::same(8.0))
+        .stroke(egui::Stroke::new(1.0, BORDER))
+        .inner_margin(egui::Margin::same(10.0))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(egui::RichText::new(title).size(10.0).strong().color(MUTED));
+            ui.add_space(5.0);
+            add(ui)
+        })
+        .inner
+}
+
+/// An untitled card that spans the available width
+fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    egui::Frame::none()
+        .fill(CARD_BG)
+        .rounding(egui::Rounding::same(8.0))
+        .stroke(egui::Stroke::new(1.0, BORDER))
+        .inner_margin(egui::Margin::same(9.0))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            add(ui)
+        })
+        .inner
+}
+
+/// Use compact fonts and a dark palette that matches the web management UI
+fn configure_style(ctx: &egui::Context) {
+    let mut style = (*ctx.style()).clone();
+
+    style.text_styles = [
+        (egui::TextStyle::Heading, egui::FontId::proportional(14.5)),
+        (egui::TextStyle::Body, egui::FontId::proportional(12.0)),
+        (egui::TextStyle::Button, egui::FontId::proportional(12.0)),
+        (egui::TextStyle::Small, egui::FontId::proportional(10.5)),
+        (egui::TextStyle::Monospace, egui::FontId::monospace(10.5)),
+    ]
+    .into();
+
+    style.spacing.item_spacing = egui::vec2(8.0, 6.0);
+    style.spacing.button_padding = egui::vec2(9.0, 3.5);
+    style.spacing.interact_size = egui::vec2(32.0, 19.0);
+    style.spacing.indent = 14.0;
+
+    let mut visuals = egui::Visuals::dark();
+    visuals.panel_fill = BACKGROUND;
+    visuals.window_fill = PANEL_BG;
+    visuals.extreme_bg_color = egui::Color32::from_rgb(11, 13, 17);
+    visuals.faint_bg_color = CARD_BG;
+    visuals.hyperlink_color = ACCENT;
+    visuals.selection.bg_fill = ACCENT.gamma_multiply(0.35);
+    visuals.selection.stroke = egui::Stroke::new(1.0, ACCENT);
+
+    for widget in [
+        &mut visuals.widgets.noninteractive,
+        &mut visuals.widgets.inactive,
+        &mut visuals.widgets.hovered,
+        &mut visuals.widgets.active,
+        &mut visuals.widgets.open,
+    ] {
+        widget.rounding = egui::Rounding::same(6.0);
+    }
+
+    visuals.widgets.noninteractive.bg_fill = PANEL_BG;
+    visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, BORDER);
+    visuals.widgets.inactive.bg_fill = CARD_BG;
+    visuals.widgets.inactive.weak_bg_fill = CARD_BG;
+    visuals.widgets.hovered.bg_fill = BORDER;
+    visuals.widgets.hovered.weak_bg_fill = BORDER;
+    visuals.widgets.active.bg_fill = ACCENT;
+    visuals.widgets.active.weak_bg_fill = ACCENT;
+    visuals.widgets.active.fg_stroke = egui::Stroke::new(1.0, egui::Color32::WHITE);
+
+    style.visuals = visuals;
+
+    ctx.set_style(style);
 }
 
 fn transport_type_str(t: TransportType) -> &'static str {
