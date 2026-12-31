@@ -44,13 +44,19 @@ fn service_arguments(args: &Cli) -> Vec<String> {
     ret
 }
 
-pub fn install(args: &Cli, name: &str) -> Result<()> {
+fn install_with(args: &Cli, name: &str, gui: bool) -> Result<()> {
     validate_name(name)?;
 
     let config = absolute_config_path(args)?;
     let exe = std::env::current_exe().with_context(|| "Failed to locate the executable")?;
 
-    platform::install(&exe, &config, args, name)?;
+    let mut extra = service_arguments(args);
+    // The GUI binary has to be told not to open a window when it runs as a service
+    if gui && cfg!(not(windows)) {
+        extra.insert(0, "--headless".to_owned());
+    }
+
+    platform::install(&exe, &config, &extra, name)?;
 
     info!(
         "The service `{}` is installed and will start on boot. Configuration: {}",
@@ -61,11 +67,32 @@ pub fn install(args: &Cli, name: &str) -> Result<()> {
     Ok(())
 }
 
+/// Install the command line binary as a system service
+pub fn install(args: &Cli, name: &str) -> Result<()> {
+    install_with(args, name, false)
+}
+
+/// Install the GUI binary as a system service. It runs headless, without a window
+pub fn install_gui(config_path: &Path, name: &str) -> Result<()> {
+    let args = Cli {
+        config_path: Some(config_path.to_path_buf()),
+        client: true,
+        ..Default::default()
+    };
+
+    install_with(&args, name, true)
+}
+
 pub fn uninstall(name: &str) -> Result<()> {
     validate_name(name)?;
     platform::uninstall(name)?;
     info!("The service `{}` is uninstalled", name);
     Ok(())
+}
+
+/// Whether the service is installed. Any error means "not installed"
+pub fn is_installed(name: &str) -> bool {
+    validate_name(name).is_ok() && platform::is_installed(name)
 }
 
 #[cfg(unix)]
@@ -100,11 +127,11 @@ mod platform {
         Path::new(UNIT_DIR).join(format!("{}.service", name))
     }
 
-    pub fn install(exe: &Path, config: &Path, args: &Cli, name: &str) -> Result<()> {
+    pub fn install(exe: &Path, config: &Path, extra: &[String], name: &str) -> Result<()> {
         let mut exec_start = format!("{}", exe.display());
-        for arg in service_arguments(args) {
+        for arg in extra {
             exec_start.push(' ');
-            exec_start.push_str(&arg);
+            exec_start.push_str(arg);
         }
         exec_start.push(' ');
         exec_start.push_str(&config.display().to_string());
@@ -155,6 +182,10 @@ WantedBy=multi-user.target
         shell("systemctl", &["daemon-reload"])?;
         Ok(())
     }
+
+    pub fn is_installed(name: &str) -> bool {
+        unit_path(name).exists()
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -167,12 +198,15 @@ mod platform {
         Path::new(DAEMON_DIR).join(format!("io.rathole.{}.plist", name))
     }
 
-    pub fn install(exe: &Path, config: &Path, args: &Cli, name: &str) -> Result<()> {
+    pub fn install(exe: &Path, config: &Path, extra: &[String], name: &str) -> Result<()> {
         let mut arguments = format!("        <string>{}</string>\n", exe.display());
-        for arg in service_arguments(args) {
+        for arg in extra {
             arguments.push_str(&format!("        <string>{}</string>\n", arg));
         }
-        arguments.push_str(&format!("        <string>{}</string>\n", config.display()));
+        arguments.push_str(&format!(
+            "        <string>{}</string>\n",
+            config.display()
+        ));
 
         let plist = format!(
             r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -217,13 +251,16 @@ mod platform {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => {
-                return Err(e).with_context(|| {
-                    "Failed to remove the launchd plist. Are you running as root?"
-                })
+                return Err(e)
+                    .with_context(|| "Failed to remove the launchd plist. Are you running as root?")
             }
         }
 
         Ok(())
+    }
+
+    pub fn is_installed(name: &str) -> bool {
+        plist_path(name).exists()
     }
 }
 
@@ -242,14 +279,16 @@ mod platform {
         })
     }
 
-    pub fn install(exe: &Path, config: &Path, args: &Cli, name: &str) -> Result<()> {
+    pub fn install(exe: &Path, config: &Path, extra: &[String], name: &str) -> Result<()> {
         let manager =
             open_manager(ServiceManagerAccess::CONNECT | ServiceManagerAccess::CREATE_SERVICE)?;
 
-        let mut launch_arguments = vec![OsString::from("--service-run")];
-        launch_arguments.push(OsString::from("--service-name"));
-        launch_arguments.push(OsString::from(name));
-        launch_arguments.extend(service_arguments(args).into_iter().map(OsString::from));
+        let mut launch_arguments = vec![
+            OsString::from("--service-run"),
+            OsString::from("--service-name"),
+            OsString::from(name),
+        ];
+        launch_arguments.extend(extra.iter().map(OsString::from));
         launch_arguments.push(config.as_os_str().to_owned());
 
         let service_info = ServiceInfo {
@@ -295,6 +334,15 @@ mod platform {
             .with_context(|| format!("Failed to delete the service `{}`", name))?;
 
         Ok(())
+    }
+
+    pub fn is_installed(name: &str) -> bool {
+        match ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT) {
+            Ok(manager) => manager
+                .open_service(name, ServiceAccess::QUERY_STATUS)
+                .is_ok(),
+            Err(_) => false,
+        }
     }
 }
 
@@ -442,6 +490,12 @@ mod tests {
         assert!(validate_name("").is_err());
         assert!(validate_name("rathole/2").is_err());
         assert!(validate_name("rathole 2").is_err());
+    }
+
+    #[test]
+    fn test_is_installed_unknown() {
+        assert!(!is_installed("rathole-not-installed-test"));
+        assert!(!is_installed(""));
     }
 
     #[test]

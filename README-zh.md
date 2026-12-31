@@ -248,6 +248,8 @@ cargo build --release --features gui
 
 GUI 可以编辑 `[client]` 的所有字段、管理服务与传输层、启动/停止客户端，并实时查看日志。配置在写入前会经过校验，同一文件中已有的 `[server]` 块会被原样保留。
 
+界面上的 `Install service` 按钮会先保存当前配置，再把 GUI 程序安装为开机自启的系统服务（服务模式下不打开窗口）。安装完成后按钮会变成 `Uninstall service`，再次点击即可卸载。Windows 上需要以管理员身份运行 GUI 才能安装或卸载服务。
+
 预编译的二进制文件会随 [release](https://github.com/rapiz1/rathole/releases) 页面一起发布。
 
 ## 安装为系统服务

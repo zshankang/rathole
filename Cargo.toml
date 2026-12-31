@@ -69,7 +69,7 @@ web = ["server", "axum", "hyper", "serde_json", "base64"]
 
 # Native GUI for the client. Not enabled by default since it requires a
 # desktop environment and pulls in a large dependency tree.
-gui = ["client", "eframe", "ab_glyph", "arboard", "home"]
+gui = ["client", "service", "eframe", "ab_glyph", "arboard", "home"]
 
 # Install rathole as a system service
 service = ["windows-service"]

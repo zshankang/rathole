@@ -12,7 +12,7 @@ use anyhow::{anyhow, Context, Result};
 use eframe::egui;
 use std::collections::HashMap;
 use std::fmt::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::sync::{broadcast, mpsc};
 use tracing::{field::Field, field::Visit, Event, Subscriber};
@@ -21,6 +21,7 @@ use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::Layer;
 
 const MAX_LOG_LINES: usize = 2000;
+const SERVICE_NAME: &str = crate::service::DEFAULT_SERVICE_NAME;
 
 const ACCENT: egui::Color32 = egui::Color32::from_rgb(79, 156, 249);
 const GREEN: egui::Color32 = egui::Color32::from_rgb(62, 207, 142);
@@ -55,6 +56,39 @@ pub fn run() -> Result<()> {
         Box::new(move |cc| Box::new(GuiApp::new(cc, config_path, log_rx))),
     )
     .map_err(|e| anyhow!("Failed to run the GUI: {}", e))
+}
+
+/// Run the client without opening a window. Used when the binary runs as a
+/// system service
+pub fn run_headless() -> Result<()> {
+    let config_path = std::env::args()
+        .skip(1)
+        .find(|arg| !arg.starts_with("--"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("client.toml"));
+
+    crate::init_tracing();
+
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .with_context(|| "Failed to start the runtime")?;
+
+    runtime.block_on(async move {
+        let (shutdown_tx, shutdown_rx) = broadcast::channel::<bool>(1);
+        tokio::spawn(async move {
+            let _ = tokio::signal::ctrl_c().await;
+            let _ = shutdown_tx.send(true);
+        });
+
+        let args = crate::Cli {
+            config_path: Some(config_path),
+            client: true,
+            ..Default::default()
+        };
+
+        crate::run(args, shutdown_rx).await
+    })
 }
 
 fn init_logging(tx: mpsc::UnboundedSender<String>) {
@@ -150,6 +184,8 @@ pub struct GuiApp {
     tab: Tab,
     // The index of the service that is about to be removed
     pending_remove: Option<usize>,
+    // Whether the system service is installed
+    service_installed: bool,
 }
 
 impl GuiApp {
@@ -184,6 +220,7 @@ impl GuiApp {
             },
             tab: Tab::Client,
             pending_remove: None,
+            service_installed: crate::service::is_installed(SERVICE_NAME),
         };
 
         app.load_config();
@@ -367,6 +404,24 @@ impl GuiApp {
                         {
                             self.load_config();
                         }
+
+                        if self.service_installed {
+                            if secondary(ui, "Uninstall service")
+                                .on_hover_text(
+                                    "Stop and remove the system service. Requires administrator privileges",
+                                )
+                                .clicked()
+                            {
+                                self.uninstall_service();
+                            }
+                        } else if secondary(ui, "Install service")
+                            .on_hover_text(
+                                "Install rathole as a system service that starts on boot. Requires administrator privileges",
+                            )
+                            .clicked()
+                        {
+                            self.install_service();
+                        }
                     });
                 });
 
@@ -420,7 +475,7 @@ impl GuiApp {
                     ] {
                         let selected = self.tab == tab;
                         let text = egui::RichText::new(label)
-                            .size(12.0)
+                            .size(13.0)
                             .color(if selected { ACCENT } else { MUTED });
 
                         if ui.add(egui::SelectableLabel::new(selected, text)).clicked() {
@@ -905,6 +960,32 @@ impl GuiApp {
         self.start_client();
     }
 
+    fn install_service(&mut self) {
+        // Save first, so that the service runs with the current form
+        self.save_config();
+        if self.status.error {
+            return;
+        }
+
+        match crate::service::install_gui(Path::new(&self.config_path), SERVICE_NAME) {
+            Ok(()) => {
+                self.service_installed = true;
+                self.set_status("Service installed. It will start on boot", false);
+            }
+            Err(e) => self.set_error(e),
+        }
+    }
+
+    fn uninstall_service(&mut self) {
+        match crate::service::uninstall(SERVICE_NAME) {
+            Ok(()) => {
+                self.service_installed = false;
+                self.set_status("Service uninstalled", false);
+            }
+            Err(e) => self.set_error(e),
+        }
+    }
+
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S)) {
             self.save_config();
@@ -963,7 +1044,7 @@ fn primary(ui: &mut egui::Ui, text: &str) -> egui::Response {
         egui::Button::new(
             egui::RichText::new(text)
                 .color(egui::Color32::WHITE)
-                .size(12.5)
+                .size(13.0)
                 .strong(),
         )
         .fill(ACCENT)
@@ -973,7 +1054,7 @@ fn primary(ui: &mut egui::Ui, text: &str) -> egui::Response {
 
 fn secondary(ui: &mut egui::Ui, text: &str) -> egui::Response {
     ui.add(
-        egui::Button::new(egui::RichText::new(text).color(TEXT).size(12.0))
+        egui::Button::new(egui::RichText::new(text).color(TEXT).size(13.0))
             .fill(CARD_BG)
             .rounding(egui::Rounding::same(6.0)),
     )
@@ -981,7 +1062,7 @@ fn secondary(ui: &mut egui::Ui, text: &str) -> egui::Response {
 
 fn danger(ui: &mut egui::Ui, text: &str) -> egui::Response {
     ui.add(
-        egui::Button::new(egui::RichText::new(text).color(RED).size(11.5))
+        egui::Button::new(egui::RichText::new(text).color(RED).size(12.5))
             .fill(CARD_BG)
             .rounding(egui::Rounding::same(6.0)),
     )
@@ -1035,8 +1116,8 @@ fn configure_style(ctx: &egui::Context) {
     .into();
 
     style.spacing.item_spacing = egui::vec2(8.0, 6.0);
-    style.spacing.button_padding = egui::vec2(9.0, 3.5);
-    style.spacing.interact_size = egui::vec2(32.0, 19.0);
+    style.spacing.button_padding = egui::vec2(14.0, 6.0);
+    style.spacing.interact_size = egui::vec2(40.0, 24.0);
     style.spacing.indent = 14.0;
 
     let mut visuals = egui::Visuals::dark();

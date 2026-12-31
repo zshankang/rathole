@@ -248,6 +248,8 @@ Then run it with the path to a client configuration file:
 
 The GUI allows to edit every field of `[client]`, manage the services and the transport, start and stop the client, and watch its logs. The configuration is validated before being written, and an existing `[server]` block in the same file is preserved.
 
+The `Install service` button writes the current configuration and installs the GUI binary as a system service that starts on boot, without opening a window. Once installed, the same button becomes `Uninstall service`. On Windows, run the GUI as an administrator to install or remove the service.
+
 Pre-built binaries are attached to the [release](https://github.com/rapiz1/rathole/releases) page.
 
 ## Run as a system service
